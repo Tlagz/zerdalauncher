@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { getJson } from '../utils/http';
 import { paths } from '../utils/paths';
+import { writeJson } from '../utils/store';
 import type { VersionData } from '../minecraft/manifest';
 import type { LoaderVersionInfo } from '../../shared/types';
 
@@ -24,13 +25,15 @@ export async function installFabric(
   mcVersion: string,
   loaderVersion: string
 ): Promise<string> {
+  // Already installed: no request needed, so the game also starts offline.
+  const known = `fabric-loader-${loaderVersion}-${mcVersion}`;
+  if (fs.existsSync(path.join(paths.versions, known, `${known}.json`))) return known;
+
   // Fabric meta endpoint returns a ready-to-use version JSON with inheritsFrom set
   const profile = await getJson<VersionData>(
     `${FABRIC_META}/versions/loader/${mcVersion}/${loaderVersion}/profile/json`
   );
   const versionId = profile.id;
-  const dir = path.join(paths.versions, versionId);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${versionId}.json`), JSON.stringify(profile, null, 2));
+  writeJson(path.join(paths.versions, versionId, `${versionId}.json`), profile);
   return versionId;
 }

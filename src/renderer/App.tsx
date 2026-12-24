@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { useStore } from './store';
+import { usePick, useStore } from './store';
 import { CustomizePage } from './components/CustomizePage';
 import { applyAppearance, auroraBlobStyles } from './appearance';
 import { configureSounds, initUiSounds } from './ui/sounds';
@@ -22,8 +22,7 @@ import { checkClipboardInvite } from './invites';
 import { FeedbackHost, alertDialog, showToast } from './ui/feedback';
 
 export default function App() {
-  const { page, accounts, refreshAccounts, refreshInstances, refreshSettings, refreshServers } =
-    useStore();
+  const { page, accounts, refreshAccounts, refreshInstances, refreshSettings, refreshServers } = usePick('page', 'accounts', 'refreshAccounts', 'refreshInstances', 'refreshSettings', 'refreshServers');
 
   const settings = useStore((s) => s.settings);
   const backgroundImage = useStore((s) => s.backgroundImage);

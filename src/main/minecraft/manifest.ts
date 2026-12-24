@@ -2,6 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import { getJson } from '../utils/http';
 import { paths } from '../utils/paths';
+import { writeJson } from '../utils/store';
 
 const VERSION_MANIFEST_URL = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 
@@ -35,6 +36,7 @@ export interface VersionData {
   arguments?: { game: ArgumentItem[]; jvm: ArgumentItem[] };
   minecraftArguments?: string;
   javaVersion?: { component: string; majorVersion: number };
+  logging?: { client?: { argument: string; file: DownloadEntry & { id: string } } };
   inheritsFrom?: string;
 }
 
@@ -69,17 +71,21 @@ export async function fetchVersionData(versionId: string): Promise<VersionData> 
   // versions are also cached here after first download.
   const cachePath = path.join(paths.versions, versionId, `${versionId}.json`);
   if (fs.existsSync(cachePath)) {
-    return JSON.parse(fs.readFileSync(cachePath, 'utf8')) as VersionData;
+    try {
+      return JSON.parse(fs.readFileSync(cachePath, 'utf8')) as VersionData;
+    } catch {
+      // Cut off while being written: drop it, so it's fetched (or the loader reinstalled) again.
+      fs.rmSync(cachePath, { force: true });
+    }
   }
 
   // Otherwise resolve from the Mojang version manifest (vanilla only).
   const manifest = await fetchVersionManifest();
   const entry = manifest.versions.find((v) => v.id === versionId);
-  if (!entry) throw new Error(`Unknown Minecraft version: ${versionId}`);
+  if (!entry) throw new Error(`Nieznana wersja Minecrafta: ${versionId}`);
 
   const data = await getJson<VersionData>(entry.url);
-  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-  fs.writeFileSync(cachePath, JSON.stringify(data, null, 2));
+  writeJson(cachePath, data);
   return data;
 }
 

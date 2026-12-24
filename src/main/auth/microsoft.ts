@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import fetch from 'node-fetch';
+import nodeFetch, { type RequestInit, type Response } from 'node-fetch';
 import type { Account } from '../../shared/types';
 
 // Default Azure client ID. Replace with your own — see README.md.
@@ -7,6 +7,20 @@ import type { Account } from '../../shared/types';
 const CLIENT_ID = process.env.MS_CLIENT_ID || '00000000402b5328';
 const REDIRECT_URI = 'https://login.live.com/oauth20_desktop.srf';
 const SCOPE = 'XboxLive.signin offline_access';
+
+/** The login servers can't be reached (no internet, outage) — says nothing about the account itself. */
+export class AuthUnavailable extends Error {}
+
+async function fetch(url: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await nodeFetch(url, { timeout: 20_000, ...init });
+  } catch (e) {
+    throw new AuthUnavailable(`Brak połączenia z serwerami logowania (${(e as Error).message})`);
+  }
+  if (res.status >= 500 || res.status === 429) throw new AuthUnavailable(`Serwery logowania nie działają (HTTP ${res.status})`);
+  return res;
+}
 
 interface XblResponse {
   Token: string;

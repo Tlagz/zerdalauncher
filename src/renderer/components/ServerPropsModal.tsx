@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
+import { alertDialog } from '../ui/feedback';
+import { useStore } from '../store';
 import type { ServerInstance } from '../../shared/types';
 
 const FIELDS: Array<{ key: string; label: string; type?: 'text' | 'number' | 'bool' | 'select'; options?: string[] }> = [
@@ -31,12 +33,22 @@ export function ServerPropsModal({ server, onClose }: { server: ServerInstance; 
 
   const save = async () => {
     setBusy(true);
+    try {
+      await saveProps();
+      // The port is also shown on the server's card.
+      await useStore.getState().refreshServers();
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    } catch (e) {
+      alertDialog({ message: (e as Error).message, tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveProps = async () => {
     const patch: Record<string, string> = {};
     for (const f of FIELDS) if (props[f.key] !== undefined) patch[f.key] = props[f.key];
     await window.api.servers.setProps(server.id, patch);
-    setBusy(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
   };
 
   return createPortal(

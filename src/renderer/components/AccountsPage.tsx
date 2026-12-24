@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { SkinView } from './SkinView';
 import { SkinLibraryModal } from './SkinLibraryModal';
 import { AccountAvatar } from './AccountAvatar';
@@ -7,7 +7,7 @@ import { MousePointer2, Palette, LogIn, UserPlus, Check, Trash2, Users } from 'l
 import { confirmDialog } from '../ui/feedback';
 
 export function AccountsPage() {
-  const { accounts, activeAccountId, refreshAccounts } = useStore();
+  const { accounts, activeAccountId, refreshAccounts } = usePick('accounts', 'activeAccountId', 'refreshAccounts');
   const active = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
   const [offlineName, setOfflineName] = useState('');
   const [busy, setBusy] = useState(false);

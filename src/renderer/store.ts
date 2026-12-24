@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 import { playSound } from './ui/sounds';
 import { alertDialog } from './ui/feedback';
 import { markInviteSeen } from './invites';
@@ -120,10 +121,19 @@ export const useStore = create<UiState>((set) => ({
   refreshSettings: async () => set({ settings: await window.api.settings.get() })
 }));
 
+/**
+ * Read several fields at once. Unlike a bare useStore(), the component only
+ * re-renders when one of them changes — not on every line of the game's log.
+ */
+export function usePick<K extends keyof UiState>(...keys: K[]): Pick<UiState, K> {
+  return useStore(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as Pick<UiState, K>));
+}
+
 window.api.mc.onProgress((p) => useStore.setState({ launchProgress: p }));
 window.api.mc.onStatus((s) => {
   if (s.state === 'running') playSound('launch');
-  useStore.setState({ launchStatus: s });
+  // The bar must not show the previous launch's progress.
+  useStore.setState(s.state === 'preparing' ? { launchStatus: s, launchProgress: null } : { launchStatus: s });
 });
 window.api.mc.onRunning((ids) => useStore.setState({ runningGames: ids }));
 window.api.mc.runningList().then((ids) => useStore.setState({ runningGames: ids }));
@@ -132,6 +142,13 @@ window.api.invites.onOpened((invite) => {
   markInviteSeen(invite.link);
   useStore.setState({ invite });
 });
+window.api.modpacks.onMissing((names) =>
+  alertDialog({
+    title: 'Nie wszystko udało się pobrać',
+    message: `Paczka jest zainstalowana, ale brakuje ${names.length} plików. Ich autorzy mogli zablokować pobieranie poza CurseForge — dodaj je ręcznie:\n\n${names.slice(0, 20).join('\n')}${names.length > 20 ? '\n…' : ''}`,
+    tone: 'error'
+  })
+);
 window.api.mc.onStats((st) =>
   useStore.setState((s) => {
     const next = { ...s.gameStats };

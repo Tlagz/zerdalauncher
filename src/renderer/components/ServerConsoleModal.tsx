@@ -24,7 +24,8 @@ export function ServerConsoleModal({ server, onClose }: { server: ServerInstance
   const preRef = useRef<HTMLPreElement>(null);
 
   const state = status?.state ?? 'stopped';
-  const running = state === 'running' || state === 'starting';
+  const stopping = state === 'stopping';
+  const running = state === 'running' || state === 'starting' || stopping;
 
   const tState = tunnel?.state ?? 'stopped';
   const tunnelBusy = tState === 'starting' || tState === 'claim';
@@ -55,7 +56,7 @@ export function ServerConsoleModal({ server, onClose }: { server: ServerInstance
 
   const backdrop = useBackdropClose(onClose);
   const stateLabel =
-    state === 'running' ? 'Działa' : state === 'starting' ? 'Startuje…' : state === 'error' ? 'Błąd' : 'Zatrzymany';
+    state === 'running' ? 'Działa' : state === 'starting' ? 'Startuje…' : stopping ? 'Zatrzymuję…' : state === 'error' ? 'Błąd' : 'Zatrzymany';
 
   return createPortal(
     <div className="modal-backdrop" {...backdrop}>
@@ -73,8 +74,8 @@ export function ServerConsoleModal({ server, onClose }: { server: ServerInstance
 
         <div className="console-toolbar">
           {running ? (
-            <button className="danger" onClick={() => window.api.servers.stop(server.id)}>
-              <Square size={14} fill="currentColor" /> Zatrzymaj
+            <button className="danger" disabled={stopping} onClick={() => window.api.servers.stop(server.id)}>
+              <Square size={14} fill="currentColor" /> {stopping ? 'Zatrzymuję…' : 'Zatrzymaj'}
             </button>
           ) : (
             <button className="primary" onClick={() => window.api.servers.start(server.id).catch((e) => alertDialog({ message: (e as Error).message, tone: 'error' }))}>

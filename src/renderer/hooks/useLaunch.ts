@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { useStore } from '../store';
+import { usePick, useStore } from '../store';
 import { alertDialog, confirmDialog } from '../ui/feedback';
 import { ensurePackUpToDate } from '../packLaunch';
 import type { Instance } from '../../shared/types';
 
 /** Shared launch/stop state so the card, detail view and Home stay in sync. */
 export function useLaunch(instance: Instance) {
-  const { refreshInstances, launchStatus } = useStore();
+  const { refreshInstances, launchStatus } = usePick('refreshInstances', 'launchStatus');
   const isRunning = useStore((s) => s.runningGames.includes(instance.id));
   const [busy, setBusy] = useState(false);
 

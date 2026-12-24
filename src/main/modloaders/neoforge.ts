@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
 import { getJson, downloadFile } from '../utils/http';
 import { paths } from '../utils/paths';
-import { detectJava } from '../utils/java';
+import { copyMissing, hasVersion } from './installed';
+import { runForgeInstaller } from './forge';
 import { runServerInstaller } from './serverInstaller';
 import type { LoaderVersionInfo } from '../../shared/types';
 
@@ -61,7 +61,7 @@ export async function neoforgeVersionsFor(mcVersion: string): Promise<LoaderVers
  * .minecraft-like root, then copy the generated version JSON + libraries into our
  * data root so the normal (inheritsFrom -> vanilla) pipeline can resolve it.
  */
-export async function installNeoForge(neoVersion: string): Promise<string> {
+export async function installNeoForge(neoVersion: string, findJava: () => Promise<string>): Promise<string> {
   // Already installed? Skip the (slow) installer entirely.
   const existing = findInstalledNeoForge(neoVersion);
   if (existing) return existing;
@@ -69,8 +69,7 @@ export async function installNeoForge(neoVersion: string): Promise<string> {
   const installerPath = path.join(paths.cache, `neoforge-${neoVersion}-installer.jar`);
   await downloadFile(NEO_INSTALLER(neoVersion), installerPath);
 
-  const java = detectJava();
-  if (!java) throw new Error('Instalator NeoForge wymaga zainstalowanej Javy.');
+  const java = await findJava();
 
   const fakeRoot = path.join(paths.cache, 'neoforge-install-root');
   fs.mkdirSync(fakeRoot, { recursive: true });
@@ -82,23 +81,17 @@ export async function installNeoForge(neoVersion: string): Promise<string> {
     );
   }
 
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(java, ['-jar', installerPath, '--installClient', fakeRoot], {
-      stdio: 'inherit'
-    });
-    child.on('exit', (code) =>
-      code === 0 ? resolve() : reject(new Error('Instalator NeoForge zakończył się kodem ' + code))
-    );
-  });
+  const run = await runForgeInstaller(java, installerPath, fakeRoot);
+  if (run.code !== 0) throw new Error(`Instalator NeoForge zakończył się kodem ${run.code}.\n${run.tail}`);
 
   const fakeVersions = path.join(fakeRoot, 'versions');
   if (fs.existsSync(fakeVersions)) {
     for (const v of fs.readdirSync(fakeVersions)) {
-      copyDir(path.join(fakeVersions, v), path.join(paths.versions, v));
+      copyMissing(path.join(fakeVersions, v), path.join(paths.versions, v));
     }
   }
   const fakeLibs = path.join(fakeRoot, 'libraries');
-  if (fs.existsSync(fakeLibs)) copyDir(fakeLibs, paths.libraries);
+  if (fs.existsSync(fakeLibs)) copyMissing(fakeLibs, paths.libraries);
 
   const installed = findInstalledNeoForge(neoVersion);
   if (!installed) throw new Error('Instalator NeoForge nie utworzył wersji.');
@@ -129,18 +122,8 @@ function findInstalledNeoForge(neoVersion: string): string | null {
     .find(
       (n) =>
         n.startsWith('neoforge-') &&
-        n.includes(neoVersion) &&
+        hasVersion(n, neoVersion) &&
         fs.existsSync(path.join(paths.versions, n, `${n}.json`))
     );
   return hit ?? null;
-}
-
-function copyDir(src: string, dest: string): void {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const name of fs.readdirSync(src)) {
-    const s = path.join(src, name);
-    const d = path.join(dest, name);
-    if (fs.statSync(s).isDirectory()) copyDir(s, d);
-    else if (!fs.existsSync(d)) fs.copyFileSync(s, d);
-  }
 }

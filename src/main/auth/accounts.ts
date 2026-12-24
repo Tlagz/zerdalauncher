@@ -1,6 +1,6 @@
 import { paths } from '../utils/paths';
 import { readJson, writeJson } from '../utils/store';
-import { refreshMicrosoft } from './microsoft';
+import { AuthUnavailable, refreshMicrosoft } from './microsoft';
 import type { Account } from '../../shared/types';
 
 interface AccountStore {
@@ -72,12 +72,38 @@ function offlineUuid(name: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const refreshing = new Map<string, Promise<Account>>();
+
 export async function ensureFreshToken(acc: Account): Promise<Account> {
   if (acc.type !== 'microsoft') return acc;
   if (acc.expiresAt && acc.expiresAt - 60_000 > Date.now()) return acc;
   if (!acc.refreshToken) throw new Error('Brak refresh tokenu — zaloguj się ponownie.');
-  const refreshed = await refreshMicrosoft(acc.refreshToken);
-  addAccount(refreshed);
-  return refreshed;
+  // One refresh at a time per account: launching and changing a skin may ask together.
+  let job = refreshing.get(acc.id);
+  if (!job) {
+    job = refreshMicrosoft(acc.refreshToken)
+      .then((fresh) => {
+        // The login servers don't know about the skin picked in the launcher.
+        const next = { ...fresh, skinId: listAccounts().find((a) => a.id === acc.id)?.skinId };
+        addAccount(next);
+        return next;
+      })
+      .finally(() => refreshing.delete(acc.id));
+    refreshing.set(acc.id, job);
+  }
+  return job;
+}
+
+/**
+ * The account to start the game with. Without internet the saved profile is
+ * used as it is: singleplayer works, only online servers will refuse it.
+ */
+export async function accountForLaunch(acc: Account): Promise<{ account: Account; offline: boolean }> {
+  try {
+    return { account: await ensureFreshToken(acc), offline: false };
+  } catch (e) {
+    if (e instanceof AuthUnavailable) return { account: acc, offline: true };
+    throw e;
+  }
 }
 

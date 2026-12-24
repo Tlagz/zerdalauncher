@@ -3,7 +3,7 @@ import path from 'path';
 import { spawn, ChildProcess } from 'child_process';
 import { v4 as uuid } from 'uuid';
 import { paths, serverDir } from '../utils/paths';
-import { readJson, writeJson } from '../utils/store';
+import { readJson, writeFileAtomic, writeJson } from '../utils/store';
 import { getJson, downloadFile } from '../utils/http';
 import { fetchVersionData } from '../minecraft/manifest';
 import { resolveJava } from '../minecraft/jre';
@@ -11,9 +11,9 @@ import { fabricLoaders } from '../modloaders/fabric';
 import { forgeVersionsFor, installForgeServer } from '../modloaders/forge';
 import { neoforgeVersionsFor, installNeoForgeServer } from '../modloaders/neoforge';
 import { releaseServerTunnel } from './tunnel';
+import { formatProperties, parseProperties } from './properties';
 import type {
   AppSettings,
-  Instance,
   ServerInstance,
   ServerLoader,
   ServerStatus
@@ -21,6 +21,10 @@ import type {
 
 const FILE = path.join(paths.root, 'servers.json');
 const running = new Map<string, ChildProcess>();
+/** Servers still being prepared, so a double click can't start one twice. */
+const starting = new Set<string>();
+/** Saving a big modded world can take a while; only then is the process ended by force. */
+const STOP_GRACE = 90_000;
 
 let emitLog: (id: string, line: string) => void = () => {};
 let emitStatus: (s: ServerStatus) => void = () => {};
@@ -43,7 +47,7 @@ export function getServer(id: string): ServerInstance | null {
   return listServers().find((s) => s.id === id) ?? null;
 }
 export function runningServerIds(): string[] {
-  return [...running.keys()];
+  return [...new Set([...running.keys(), ...starting])];
 }
 
 export interface CreateServerOptions {
@@ -109,11 +113,18 @@ function findLoaderArgsFile(dir: string): string | null {
   return found[primary] ?? found[secondary] ?? null;
 }
 
-export async function createServer(
-  opts: CreateServerOptions,
-  progress: SrvProgress
-): Promise<ServerInstance> {
+export async function createServer(opts: CreateServerOptions, progress: SrvProgress): Promise<ServerInstance> {
   const id = uuid();
+  try {
+    return await buildServer(id, opts, progress);
+  } catch (e) {
+    // Don't leave a half-downloaded folder that no server on the list belongs to.
+    fs.rmSync(serverDir(id), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    throw e;
+  }
+}
+
+async function buildServer(id: string, opts: CreateServerOptions, progress: SrvProgress): Promise<ServerInstance> {
   const srv: ServerInstance = {
     id,
     name: opts.name.trim() || 'Serwer',
@@ -145,7 +156,7 @@ export async function createServer(
     progress(0, 1, 'Przygotowuję środowisko Java…');
     const data = await fetchVersionData(opts.mcVersion);
     const javaExe = await resolveJava(
-      { javaPath: undefined } as unknown as Instance,
+      { ramMb: srv.ramMb },
       data,
       settings(),
       (_p, _c, _t, m) => progress(0, 1, m ?? 'Pobieram Javę…')
@@ -187,7 +198,7 @@ export async function createServer(
   if (!fs.existsSync(path.join(dir, 'server.properties'))) {
     fs.writeFileSync(
       path.join(dir, 'server.properties'),
-      `server-port=${srv.port}\nmotd=${srv.name}\nonline-mode=true\n`
+      formatProperties({ 'server-port': String(srv.port), motd: srv.name, 'online-mode': 'true' })
     );
   }
   fs.mkdirSync(path.join(dir, 'mods'), { recursive: true });
@@ -205,15 +216,26 @@ function settings(): AppSettings {
 }
 
 export async function startServer(id: string): Promise<void> {
+  if (running.has(id) || starting.has(id)) return;
+  starting.add(id);
+  try {
+    await launchServer(id);
+  } finally {
+    starting.delete(id);
+  }
+}
+
+async function launchServer(id: string): Promise<void> {
+  // The port may have been edited by hand in server.properties.
+  syncPort(id, getProps(id));
   const srv = getServer(id);
   if (!srv) throw new Error('Brak serwera.');
-  if (running.has(id)) return;
 
   emitStatus({ id, state: 'starting', message: 'Przygotowuję środowisko Java…' });
   let javaExe: string;
   try {
     const data = await fetchVersionData(srv.mcVersion);
-    javaExe = await resolveJava({ javaPath: undefined } as unknown as Instance, data, settings(), (_p, _c, _t, m) =>
+    javaExe = await resolveJava({ ramMb: srv.ramMb }, data, settings(), (_p, _c, _t, m) =>
       emitLog(id, `[setup] ${m ?? ''}\n`)
     );
   } catch (e) {
@@ -240,8 +262,10 @@ export async function startServer(id: string): Promise<void> {
   emitStatus({ id, state: 'running', message: 'Serwer wstaje…' });
   emitLog(id, `\n=== Start serwera „${srv.name}" (${srv.mcVersion} · ${srv.loader}) ===\n`);
 
-  child.stdout?.on('data', (b) => emitLog(id, b.toString()));
-  child.stderr?.on('data', (b) => emitLog(id, b.toString()));
+  child.stdout?.setEncoding('utf8').on('data', (text: string) => emitLog(id, text));
+  child.stderr?.setEncoding('utf8').on('data', (text: string) => emitLog(id, text));
+  // Writing to a server that has just exited must not crash the launcher.
+  child.stdin?.on('error', () => undefined);
   child.on('exit', (code) => {
     running.delete(id);
     emitLog(id, `\n=== Serwer zatrzymany (kod ${code ?? 0}) ===\n`);
@@ -253,23 +277,29 @@ export async function startServer(id: string): Promise<void> {
   });
 }
 
-export function stopServer(id: string): void {
+/** Ask a server to save and exit; resolves when it's gone (by force after `grace` ms). */
+export function stopServer(id: string, grace = STOP_GRACE): Promise<void> {
   const c = running.get(id);
-  if (!c) return;
-  try {
+  if (!c) return Promise.resolve();
+  emitStatus({ id, state: 'stopping', message: 'Zapisuję świat i zatrzymuję serwer…' });
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      emitLog(id, '\n=== Serwer nie odpowiada — kończę go siłą ===\n');
+      c.kill();
+    }, grace);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    c.once('exit', done);
+    c.once('error', done);
     c.stdin?.write('stop\n');
-  } catch {
-    /* ignore */
-  }
-  setTimeout(() => {
-    if (running.has(id)) {
-      try {
-        c.kill();
-      } catch {
-        /* ignore */
-      }
-    }
-  }, 12000);
+  });
+}
+
+/** Save and stop every server, e.g. before the launcher quits. */
+export async function stopAllServers(grace = STOP_GRACE): Promise<void> {
+  await Promise.all([...running.keys()].map((id) => stopServer(id, grace)));
 }
 
 export function sendCommand(id: string, cmd: string): void {
@@ -282,56 +312,46 @@ export function addLocalMods(id: string, filePaths: string[]): void {
   const dir = path.join(serverDir(id), 'mods');
   fs.mkdirSync(dir, { recursive: true });
   for (const src of filePaths) {
-    if (!/\.jar$/i.test(src)) continue;
-    try {
-      fs.copyFileSync(src, path.join(dir, path.basename(src)));
-    } catch {
-      /* ignore */
-    }
+    if (/\.jar$/i.test(src)) fs.copyFileSync(src, path.join(dir, path.basename(src)));
   }
 }
 
 export function getProps(id: string): Record<string, string> {
   const p = path.join(serverDir(id), 'server.properties');
-  if (!fs.existsSync(p)) return {};
-  const out: Record<string, string> = {};
-  for (const line of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
-    if (!line || line.startsWith('#')) continue;
-    const i = line.indexOf('=');
-    if (i > 0) out[line.slice(0, i)] = line.slice(i + 1);
-  }
-  return out;
+  return fs.existsSync(p) ? parseProperties(fs.readFileSync(p, 'utf8')) : {};
+}
+
+/** Keep the port shown in the launcher (and used for sharing) equal to the server's real one. */
+function syncPort(id: string, props: Record<string, string>): void {
+  const port = Number(props['server-port']);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+  const all = listServers();
+  const srv = all.find((s) => s.id === id);
+  if (!srv || srv.port === port) return;
+  srv.port = port;
+  saveServers(all);
 }
 
 export function setProps(id: string, patch: Record<string, string>): void {
   const merged = { ...getProps(id), ...patch };
-  const body = Object.entries(merged)
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
-  fs.writeFileSync(path.join(serverDir(id), 'server.properties'), body + '\n');
+  writeFileAtomic(path.join(serverDir(id), 'server.properties'), formatProperties(merged));
+  syncPort(id, merged);
 }
 
-export function deleteServer(id: string): void {
-  stopServer(id);
-  releaseServerTunnel(id);
-  const c = running.get(id);
-  if (c) {
-    try {
-      c.kill();
-    } catch {
-      /* ignore */
-    }
-    running.delete(id);
-  }
+export async function deleteServer(id: string): Promise<void> {
+  if (starting.has(id)) throw new Error('Serwer właśnie startuje. Spróbuj za chwilę.');
+  // Its files are going away, so there's no point in waiting for a long save.
+  await stopServer(id, 5000);
   try {
-    fs.rmSync(serverDir(id), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
-  } catch {
-    /* ignore */
+    fs.rmSync(serverDir(id), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (e) {
+    throw new Error(`Nie udało się usunąć folderu serwera — zamknij programy, które z niego korzystają, i spróbuj ponownie.\n${(e as Error).message}`);
   }
+  releaseServerTunnel(id);
   saveServers(listServers().filter((s) => s.id !== id));
 }
 
-/** Kill all running servers (called on app quit so none are orphaned). */
+/** Last resort on quit, for servers that didn't stop by themselves. */
 export function killAllServers(): void {
   for (const c of running.values()) {
     try {

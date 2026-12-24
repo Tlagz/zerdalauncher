@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { getJson, downloadFile } from '../utils/http';
+import { getJson, downloadFile, mapLimit } from '../utils/http';
 import { paths } from '../utils/paths';
-import { getJavaMajor, findSystemJava } from '../utils/java';
+import { getJavaInfo, findSystemJava } from '../utils/java';
 import type { ProgressCallback } from './downloader';
 import type { VersionData } from './manifest';
 import type { AppSettings, Instance, JreStatus } from '../../shared/types';
@@ -52,13 +52,17 @@ function javaExePath(dir: string): string {
     : path.join(dir, 'bin', 'java');
 }
 
+/** Written once every file of a runtime is in place, so an interrupted download isn't mistaken for a working Java. */
+const completeMarker = (dir: string) => path.join(dir, '.zerda-complete');
+
 /** Known Mojang-provided runtime components, for the manual downloader in Settings. */
 export const RUNTIME_COMPONENTS: Array<{ component: string; javaMajor: number; mcRange: string }> = [
   { component: 'jre-legacy', javaMajor: 8, mcRange: 'do 1.16.5' },
   { component: 'java-runtime-alpha', javaMajor: 16, mcRange: '1.17 – 1.17.1' },
-  { component: 'java-runtime-beta', javaMajor: 17, mcRange: '1.18 – 1.20.4' },
-  { component: 'java-runtime-gamma', javaMajor: 17, mcRange: '1.20.5 – 1.20.6' },
-  { component: 'java-runtime-delta', javaMajor: 21, mcRange: '1.21+' }
+  { component: 'java-runtime-beta', javaMajor: 17, mcRange: '1.18 – 1.18.2' },
+  { component: 'java-runtime-gamma', javaMajor: 17, mcRange: '1.19 – 1.20.4' },
+  { component: 'java-runtime-delta', javaMajor: 21, mcRange: '1.20.5 – 1.21.11' },
+  { component: 'java-runtime-epsilon', javaMajor: 25, mcRange: '26.1+' }
 ];
 
 /** Which Mojang runtimes are already downloaded for this platform. */
@@ -90,8 +94,25 @@ export async function ensureMojangJre(
   const pk = platformKey();
   const installDir = path.join(paths.runtimes, component, pk);
   const javaExe = javaExePath(installDir);
-  if (fs.existsSync(javaExe)) return javaExe;
+  if (fs.existsSync(javaExe) && fs.existsSync(completeMarker(installDir))) return javaExe;
 
+  try {
+    await downloadRuntime(component, pk, installDir, progress);
+  } catch (e) {
+    // Installed by an older launcher version (no marker) and the check couldn't
+    // reach Mojang: good enough if it starts.
+    if (fs.existsSync(javaExe) && getJavaInfo(javaExe)) return javaExe;
+    throw e;
+  }
+  if (!fs.existsSync(javaExe)) {
+    throw new Error(`Pobranie runtime ${component} nie powiodło się (brak ${javaExe}).`);
+  }
+  fs.writeFileSync(completeMarker(installDir), new Date().toISOString());
+  return javaExe;
+}
+
+/** Download every file of a runtime; files that are already there and intact are kept. */
+async function downloadRuntime(component: string, pk: string, installDir: string, progress: ProgressCallback): Promise<void> {
   progress('java', 0, 1, `Pobieram środowisko Java (${component})`);
   const manifest = await getJson<RuntimeManifest>(RUNTIME_MANIFEST);
   const entries = manifest[pk]?.[component];
@@ -109,26 +130,18 @@ export async function ensureMojangJre(
   }
 
   let done = 0;
-  const concurrency = 8;
-  for (let i = 0; i < downloadable.length; i += concurrency) {
-    const batch = downloadable.slice(i, i + concurrency);
-    await Promise.all(
-      batch.map(async ([rel, f]) => {
-        const dest = path.join(installDir, rel);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        await downloadFile(f.downloads!.raw.url, dest, f.downloads!.raw.sha1);
-        if (f.executable && process.platform !== 'win32') {
-          try {
-            fs.chmodSync(dest, 0o755);
-          } catch {
-            /* ignore */
-          }
-        }
-      })
-    );
-    done += batch.length;
-    progress('java', done, downloadable.length, `Java (${component})`);
-  }
+  await mapLimit(downloadable, 8, async ([rel, f]) => {
+    const dest = path.join(installDir, rel);
+    await downloadFile(f.downloads!.raw.url, dest, f.downloads!.raw.sha1);
+    if (f.executable && process.platform !== 'win32') {
+      try {
+        fs.chmodSync(dest, 0o755);
+      } catch {
+        /* ignore */
+      }
+    }
+    progress('java', ++done, downloadable.length, `Java (${component})`);
+  });
 
   // Symlinks (mac/linux). On Windows these generally don't appear.
   for (const [rel, f] of fileEntries) {
@@ -142,20 +155,16 @@ export async function ensureMojangJre(
       }
     }
   }
-
-  if (!fs.existsSync(javaExe)) {
-    throw new Error(`Pobranie runtime ${component} nie powiodło się (brak ${javaExe}).`);
-  }
-  return javaExe;
 }
 
 /**
  * Decide which Java executable to launch a version with.
- * Priority: explicit per-instance path → global settings path → matching
- * system Java → auto-downloaded Mojang runtime.
+ * Priority: explicit per-instance path → global settings path → system Java of
+ * exactly the required version → auto-downloaded Mojang runtime → any newer
+ * system Java (only when the download isn't possible).
  */
 export async function resolveJava(
-  instance: Instance,
+  instance: Pick<Instance, 'javaPath' | 'ramMb'>,
   versionData: VersionData,
   settings: AppSettings,
   progress: ProgressCallback
@@ -166,8 +175,12 @@ export async function resolveJava(
   // 1. Explicit overrides — trust the user but fail clearly if too old.
   const override = instance.javaPath?.trim() || settings.javaPath?.trim();
   if (override) {
-    const major = getJavaMajor(override);
-    if (major === null) throw new Error(`Wskazana Java nie działa: ${override}`);
+    const info = getJavaInfo(override);
+    if (!info) throw new Error(`Wskazana Java nie działa: ${override}`);
+    const { major, is64 } = info;
+    if (!is64 && instance.ramMb > 1500) {
+      throw new Error('Wskazana Java jest 32-bitowa i nie obsłuży tyle pamięci. Wybierz 64-bitową albo wyczyść ścieżkę w ustawieniach.');
+    }
     if (major < requiredMajor) {
       throw new Error(
         `Ta wersja wymaga Java ${requiredMajor}+, a wskazana ścieżka to Java ${major}. ` +
@@ -177,14 +190,16 @@ export async function resolveJava(
     return override;
   }
 
-  // 2. A suitable system Java.
-  const sys = findSystemJava(requiredMajor);
+  // 2. The very same Java version installed in the system.
+  const sys = findSystemJava(requiredMajor, true);
   if (sys) return sys;
 
   // 3. Auto-download the exact runtime Mojang ships for this version.
   try {
     return await ensureMojangJre(component, progress);
   } catch (err) {
+    const newer = findSystemJava(requiredMajor);
+    if (newer) return newer;
     throw new Error(
       `Ta wersja Minecraft wymaga Java ${requiredMajor}, której nie znaleziono w systemie, ` +
         `a automatyczne pobranie zawiodło: ${(err as Error).message}`

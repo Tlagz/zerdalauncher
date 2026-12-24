@@ -1,6 +1,20 @@
 /** What changed in each launcher version, newest first. Add an entry with every release. */
 export const CHANGELOG: Array<{ version: string; date: string; changes: string[] }> = [
   {
+    version: '0.1.33',
+    date: '2026-12-24',
+    changes: [
+      'Naprawiony zapis plików: zanik prądu lub zawieszenie nie skasuje już listy instancji, kont i ustawień',
+      'Serwery zapisują świat przed zamknięciem launchera, a po zamknięciu okna działają dalej w zasobniku',
+      'Aktualizacja paczki nie zmienia już Twoich ustawień i wyłączonych modów, a przerwane pobieranie nie psuje instancji',
+      'Aktualizowanie modów: koniec z podwójnymi wersjami tego samego moda, które blokowały start gry',
+      'Uszkodzone i zerwane pobrania są ponawiane; kolejne starty gry sprawdzają pliki dużo szybciej',
+      'Kontem Microsoft zagrasz też bez internetu, a Forge i NeoForge instalują się bez Javy w systemie',
+      'Dźwięki w Minecrafcie 1.7.2 i starszych oraz ochrona przed luką Log4Shell w wersjach 1.7–1.18',
+      'Przywracanie kopii nie nadpisuje istniejącego świata; „Zwolnij miejsce” w Ustawieniach usuwa zbędne pliki'
+    ]
+  },
+  {
     version: '0.1.32',
     date: '2026-10-24',
     changes: [

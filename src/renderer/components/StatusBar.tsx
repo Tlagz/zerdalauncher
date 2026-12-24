@@ -1,5 +1,5 @@
 import { Loader2, CircleCheck, CircleAlert, Square, MemoryStick, Cpu } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { confirmDialog } from '../ui/feedback';
 import type { GameStats } from '../../shared/types';
 
@@ -37,7 +37,7 @@ function GameMeter({ stats }: { stats: GameStats & { ramHistory: number[] } }) {
 }
 
 export function StatusBar() {
-  const { launchProgress, launchStatus, runningGames, instances, gameStats } = useStore();
+  const { launchProgress, launchStatus, runningGames, instances, gameStats } = usePick('launchProgress', 'launchStatus', 'runningGames', 'instances', 'gameStats');
 
   if (!launchStatus || launchStatus.state === 'stopped') return null;
   const pct =

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { confirmDialog, alertDialog, showToast } from '../ui/feedback';
 import { SkinFace } from './SkinFace';
@@ -9,7 +9,7 @@ import { Plus, RotateCcw, TriangleAlert, Check, Trash2, Loader2 } from 'lucide-r
 import type { Account, SkinEntry } from '../../shared/types';
 
 export function SkinLibraryModal({ account, onClose }: { account: Account; onClose: () => void }) {
-  const { refreshAccounts } = useStore();
+  const { refreshAccounts } = usePick('refreshAccounts');
   const [skins, setSkins] = useState<SkinEntry[]>([]);
   const [data, setData] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);

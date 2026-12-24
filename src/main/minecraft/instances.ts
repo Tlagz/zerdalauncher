@@ -146,6 +146,7 @@ export function deleteInstance(id: string): void {
     }
   }
   saveInstances(listInstances().filter((i) => i.id !== id));
+  fs.rmSync(path.join(paths.natives, id), { recursive: true, force: true });
 }
 
 export function getInstance(id: string): Instance | null {
@@ -153,7 +154,7 @@ export function getInstance(id: string): Instance | null {
 }
 
 /** Duplicate an instance: copy its config and full game folder under a new id. */
-export function duplicateInstance(id: string): Instance | null {
+export async function duplicateInstance(id: string): Promise<Instance | null> {
   const src = getInstance(id);
   if (!src) return null;
   const all = listInstances();
@@ -169,18 +170,24 @@ export function duplicateInstance(id: string): Instance | null {
     sessions: 0,
     pinned: false
   };
-  all.push(copy);
-  saveInstances(all);
-  fs.mkdirSync(instanceGameDir(copy.id), { recursive: true });
-  const srcDir = instanceGameDir(id);
-  if (fs.existsSync(srcDir)) {
-    fs.cpSync(srcDir, instanceGameDir(copy.id), { recursive: true });
+  const from = instanceDir(id);
+  const to = path.join(paths.instances, copy.dir!);
+  try {
+    fs.mkdirSync(path.join(to, 'minecraft'), { recursive: true });
+    if (fs.existsSync(path.join(from, 'minecraft'))) {
+      await fs.promises.cp(path.join(from, 'minecraft'), path.join(to, 'minecraft'), { recursive: true });
+    }
+    // Lists of installed content and of the files that came with a pack.
+    for (const f of ['mods.json', 'resourcepacks.json', 'shaderpacks.json', 'pack.json']) {
+      const p = path.join(from, f);
+      if (fs.existsSync(p)) fs.copyFileSync(p, path.join(to, f));
+    }
+  } catch (e) {
+    fs.rmSync(to, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    throw new Error(`Nie udało się skopiować instancji: ${(e as Error).message}`);
   }
-  // Copy the mods/resourcepacks manifests stored at the instance root.
-  for (const f of ['mods.json', 'resourcepacks.json', 'shaderpacks.json']) {
-    const p = path.join(instanceDir(id), f);
-    if (fs.existsSync(p)) fs.copyFileSync(p, path.join(instanceDir(copy.id), f));
-  }
+  // Read the list again: it may have changed while the files were being copied.
+  saveInstances([...listInstances(), copy]);
   return copy;
 }
 

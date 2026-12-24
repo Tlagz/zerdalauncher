@@ -248,7 +248,12 @@ export function ContentManagerModal({
   };
 
   const handleToggle = async (mod: InstalledMod) => {
-    setInstalled(await window.api.mods.toggle(instance.id, kind, mod.fileName, !mod.enabled));
+    setError(null);
+    try {
+      setInstalled(await window.api.mods.toggle(instance.id, kind, mod.fileName, !mod.enabled));
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
   const handleDelete = async (mod: InstalledMod) => {
     const ok = await confirmDialog({
@@ -257,8 +262,13 @@ export function ContentManagerModal({
       danger: true
     });
     if (!ok) return;
-    setInstalled(await window.api.mods.delete(instance.id, kind, mod.fileName));
-    setUpdates((prev) => prev.filter((x) => x.fileName !== mod.fileName));
+    setError(null);
+    try {
+      setInstalled(await window.api.mods.delete(instance.id, kind, mod.fileName));
+      setUpdates((prev) => prev.filter((x) => x.fileName !== mod.fileName));
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
 
   const title = kinds.length > 1 ? 'Zasoby' : KIND_LABEL[kind];

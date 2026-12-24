@@ -93,6 +93,9 @@ export const IPC = {
   packImport: 'pack:import',
   packExport: 'pack:export',
   packProgress: 'pack:progress',
+  packMissing: 'pack:missing',
+  dataCleanupSize: 'data:cleanupSize',
+  dataCleanup: 'data:cleanup',
   packImported: 'pack:imported',
 
   // Accounts

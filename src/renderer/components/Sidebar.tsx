@@ -1,5 +1,5 @@
 import { House, Gamepad2, Server, Users, Brush, Settings, Search, Images, Crown } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick, useStore } from '../store';
 import { AccountAvatar } from './AccountAvatar';
 import { transition } from '../ui/viewTransition';
 import { useIndicator } from '../ui/useIndicator';
@@ -17,7 +17,7 @@ const NAV = [
 ] as const;
 
 export function Sidebar() {
-  const { page, setPage, accounts, activeAccountId } = useStore();
+  const { page, setPage, accounts, activeAccountId } = usePick('page', 'setPage', 'accounts', 'activeAccountId');
   const active = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
   // No CSS transition here: page changes run inside a View Transition, which
   // morphs the pill itself (view-transition-name: nav-indicator).

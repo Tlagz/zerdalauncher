@@ -20,6 +20,8 @@ const L = (text: string) => tr(text, readJson<Partial<AppSettings>>(paths.settin
 export function showWindow(): void {
   const win = getWin();
   if (!win) return;
+  // Still loading: ready-to-show will show it.
+  if (win.webContents.isLoadingMainFrame() && !win.isVisible()) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();

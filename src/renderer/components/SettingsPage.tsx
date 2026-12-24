@@ -13,10 +13,11 @@ import {
   FolderInput,
   FolderOpen,
   RotateCcw,
+  BrushCleaning,
   TriangleAlert
 } from 'lucide-react';
-import { useStore } from '../store';
-import { alertDialog, confirmDialog } from '../ui/feedback';
+import { usePick } from '../store';
+import { alertDialog, confirmDialog, showToast } from '../ui/feedback';
 import { formatSize } from '../format';
 import { updateLabel } from '../updateLabel';
 import { Segmented } from '../ui/Segmented';
@@ -24,7 +25,7 @@ import type { AppSettings, DataLocationInfo, JreStatus } from '../../shared/type
 
 
 export function SettingsPage() {
-  const { settings, refreshSettings, updateStatus } = useStore();
+  const { settings, refreshSettings, updateStatus } = usePick('settings', 'refreshSettings', 'updateStatus');
   const [local, setLocal] = useState<AppSettings | null>(settings);
   const [detectedJava, setDetectedJava] = useState<string | null>(null);
   const [version, setVersion] = useState('');
@@ -39,6 +40,23 @@ export function SettingsPage() {
     window.api.data.location().then(setDataLoc);
     return window.api.data.onProgress(setMoveProgress);
   }, []);
+
+  const [junk, setJunk] = useState<number | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+  const measureJunk = () => window.api.data.cleanupSize().then(setJunk, () => setJunk(null));
+  useEffect(() => void measureJunk(), []);
+
+  const cleanUp = async () => {
+    setCleaning(true);
+    try {
+      const freed = await window.api.data.cleanup();
+      showToast(`Zwolniono ${formatSize(freed) || '0 KB'}.`, 'success');
+    } catch (e) {
+      alertDialog({ message: (e as Error).message, tone: 'error' });
+    }
+    await measureJunk();
+    setCleaning(false);
+  };
 
   /** Pick a folder (or the default), confirm, then move — the launcher restarts on success. */
   const relocate = async (useDefault: boolean) => {
@@ -224,8 +242,8 @@ ${pick.target}
           Uruchamiaj launcher zmaksymalizowany
         </label>
         <div className="field-hint">
-          Launcher wróci sam po zamknięciu gry. Zamknięcie okna w trakcie gry też chowa go do zasobnika — ikona przy
-          zegarze pozwala wrócić, uruchomić ostatnie instancje albo zatrzymać grę.
+          Launcher wróci sam po zamknięciu gry. Zamknięcie okna, gdy działa gra lub serwer, też chowa go do zasobnika —
+          ikona przy zegarze pozwala wrócić, uruchomić ostatnie instancje albo zatrzymać grę.
         </div>
         <div className="custom-field language-field">
           <label>Język / Language</label>
@@ -268,6 +286,15 @@ ${pick.target}
               <RotateCcw size={15} /> Przywróć domyślną
             </button>
           )}
+          <button
+            className="ghost"
+            onClick={cleanUp}
+            disabled={cleaning || moving || !junk}
+            title="Usuwa instalatory, pobrane paczki i podgląd map. Instancje, światy i mody zostają."
+          >
+            {cleaning ? <Loader2 size={15} className="spin" /> : <BrushCleaning size={15} />} Zwolnij miejsce
+            {junk ? ` (${formatSize(junk)})` : ''}
+          </button>
         </div>
         {moving && (
           <div className="pack-progress">

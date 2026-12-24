@@ -9,13 +9,13 @@ import { registerIpc } from './ipc';
 import { importPackFile } from './mods/modpacks';
 import { initUpdater, checkForUpdates } from './updater';
 import { initDiscord } from './discord';
-import { killAllServers } from './server';
+import { killAllServers, runningServerIds, stopAllServers } from './server';
 import { stopAllTunnels } from './server/tunnel';
 import { IPC } from '../shared/ipc-channels';
 import { SHOT_SCHEME, registerShotProtocol } from './minecraft/screenshots';
 import { MAP_SCHEME, registerMapProtocol } from './map';
 import { findInvite } from './invites';
-import { initTray, quitting, trayNotice } from './tray';
+import { initTray, quitting, showWindow, trayNotice } from './tray';
 import { runningGameIds, killGame } from './ipc';
 
 // Custom schemes must be declared before the app is ready — all in one call.
@@ -44,8 +44,7 @@ function findInviteArg(argv: string[]): string | null {
 function openInvite(link: string): void {
   const invite = findInvite(link);
   if (!invite || !mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  showWindow();
   mainWindow.webContents.send(IPC.invitesOpened, { invite, link });
 }
 
@@ -53,8 +52,7 @@ function openInvite(link: string): void {
 async function importExternalPack(filePath: string): Promise<void> {
   const win = mainWindow;
   if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.focus();
+  showWindow();
   const send = (channel: string, payload: unknown) => win.webContents.send(channel, payload);
   try {
     send(IPC.packProgress, { current: 0, total: 1, message: 'Importuję paczkę…' });
@@ -111,18 +109,27 @@ function createWindow(): void {
   mainWindow.on('resized', saveBounds);
   mainWindow.on('moved', saveBounds);
 
-  // Closing the window while a game runs keeps the launcher in the tray (crash
-  // detection, playtime and Discord status keep working).
+  // Closing the window while a game or a server runs keeps the launcher in the
+  // tray (servers stay up; crash detection, playtime and Discord keep working).
   let trayHintShown = false;
   mainWindow.on('close', (e) => {
-    if (quitting || !runningGameIds().length) return;
+    const game = runningGameIds().length > 0;
+    if (quitting || (!game && !runningServerIds().length)) return;
     e.preventDefault();
     mainWindow?.hide();
     if (!trayHintShown) {
       trayHintShown = true;
-      trayNotice('ZerdaLauncher działa w zasobniku', 'Gra jest uruchomiona. Kliknij ikonę, aby wrócić do launchera.');
+      trayNotice(
+        'ZerdaLauncher działa w zasobniku',
+        game
+          ? 'Gra jest uruchomiona. Kliknij ikonę, aby wrócić do launchera.'
+          : 'Twój serwer dalej działa. Aby go wyłączyć, kliknij ikonę prawym przyciskiem i wybierz Zakończ.'
+      );
     }
   });
+
+  // Windows is shutting down: no time to wait, but let servers begin saving.
+  mainWindow.on('session-end', () => void stopAllServers());
 
   // Only web links go to the system browser (mod pages contain third-party links).
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -156,10 +163,8 @@ if (!gotLock) {
   app.on('second-instance', (_e, argv) => {
     const file = findPackArg(argv.slice(1));
     const invite = findInviteArg(argv.slice(1));
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    // Also brings the window back from the tray.
+    showWindow();
     if (file) void importExternalPack(file);
     if (invite) openInvite(invite);
   });
@@ -188,13 +193,26 @@ if (!gotLock) {
     });
   });
 
-  app.on('before-quit', () => {
-    killAllServers();
-    stopAllTunnels();
+  // Servers get to save their worlds before the launcher goes away.
+  let serversDone = false;
+  let stoppingServers = false;
+  app.on('before-quit', (e) => {
+    if (serversDone || !runningServerIds().length) {
+      killAllServers();
+      stopAllTunnels();
+      return;
+    }
+    e.preventDefault();
+    if (stoppingServers) return;
+    stoppingServers = true;
+    mainWindow?.hide();
+    trayNotice('Zamykam ZerdaLauncher', 'Zapisuję światy serwerów, to może chwilę potrwać…');
+    void stopAllServers().finally(() => {
+      serversDone = true;
+      app.quit();
+    });
   });
   app.on('window-all-closed', () => {
-    killAllServers();
-    stopAllTunnels();
     if (process.platform !== 'darwin') app.quit();
   });
 }

@@ -15,7 +15,7 @@ import {
   UserPlus,
   type LucideIcon
 } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { useLaunch } from '../hooks/useLaunch';
 import { InstanceIcon } from './InstanceIcon';
 import { LaunchButton } from './LaunchButton';
@@ -31,7 +31,7 @@ import { formatDate, formatPlaytime } from '../format';
 import type { Instance } from '../../shared/types';
 
 export function InstanceDetail({ instance, onBack }: { instance: Instance; onBack: () => void }) {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = usePick('refreshInstances');
   const { isLaunching, isRunning, launch, stop } = useLaunch(instance);
   const [showMods, setShowMods] = useState(false);
   const [showConsole, setShowConsole] = useState(false);

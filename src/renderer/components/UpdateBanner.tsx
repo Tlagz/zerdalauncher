@@ -1,9 +1,9 @@
 import { Sparkles } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick } from '../store';
 
 /** Floating banner shown when a launcher update has finished downloading. */
 export function UpdateBanner() {
-  const { updateStatus, updateDismissed, dismissUpdate } = useStore();
+  const { updateStatus, updateDismissed, dismissUpdate } = usePick('updateStatus', 'updateDismissed', 'dismissUpdate');
   if (!updateStatus || updateStatus.state !== 'ready' || updateDismissed) return null;
 
   return (

@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { LoaderIcon } from './InstanceIcon';
 import type { ServerLoader } from '../../shared/types';
 
 export function CreateServerModal({ onClose }: { onClose: () => void }) {
-  const { refreshServers } = useStore();
+  const { refreshServers } = usePick('refreshServers');
   const [versions, setVersions] = useState<Array<{ id: string; type: string }>>([]);
   const [showSnapshots, setShowSnapshots] = useState(false);
   const [name, setName] = useState('');

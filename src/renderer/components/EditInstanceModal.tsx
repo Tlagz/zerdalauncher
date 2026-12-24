@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ImageUp } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick, useStore } from '../store';
 import { LoaderIcon } from './InstanceIcon';
 import { ModalHeader } from '../ui/ModalHeader';
 import { showToast } from '../ui/feedback';
@@ -15,7 +15,7 @@ function isImageIcon(icon?: string): boolean {
 
 /** Per-instance settings: name, icon, RAM, Java path and custom JVM args. */
 export function EditInstanceModal({ instance, onClose }: { instance: Instance; onClose: () => void }) {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = usePick('refreshInstances');
   const instances = useStore((s) => s.instances);
   const groups = useMemo(() => [...new Set(instances.map((i) => i.group).filter((g): g is string => !!g))].sort(), [instances]);
   const [name, setName] = useState(instance.name);

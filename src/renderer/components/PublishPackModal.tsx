@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload, Loader2, ImageUp, Check, Trash2, Image as ImageIcon } from 'lucide-react';
+import { Upload, Loader2, ImageUp, Check, Trash2, TriangleAlert, Image as ImageIcon } from 'lucide-react';
 import { useStore } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
@@ -17,6 +17,9 @@ function bump(v?: string): string {
   const m = v.match(/^(\d+)\.(\d+)\.(\d+)$/);
   return m ? `${m[1]}.${m[2]}.${Number(m[3]) + 1}` : `${v}.1`;
 }
+
+/** Addresses that only work on the owner's own computer or home network. */
+const LOCAL_ADDRESS = /^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1)/i;
 
 const linkOf = (pack: CatalogPack | undefined, label: string) => pack?.links?.find((l) => l.label === label)?.url ?? '';
 
@@ -227,7 +230,14 @@ export function PublishPackModal({
               <div className="custom-field">
                 <label>Adres serwera Sztulagz</label>
                 <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="np. play.sztulagz.pl" />
-                <div className="field-hint">Po instalacji gra od razu wejdzie na ten serwer (Quick Play).</div>
+                {LOCAL_ADDRESS.test(server.trim()) ? (
+                  <div className="notice notice-warning">
+                    <TriangleAlert size={16} />
+                    Ten adres działa tylko w Twojej sieci. Gracze nie wejdą — wpisz publiczny adres serwera.
+                  </div>
+                ) : (
+                  <div className="field-hint">Po instalacji gra od razu wejdzie na ten serwer (Quick Play).</div>
+                )}
               </div>
               <div className="custom-field">
                 <label>Zalecany RAM: {ramMb ? `${ramMb} MB` : 'domyślny gracza'}</label>

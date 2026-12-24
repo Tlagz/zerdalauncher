@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { LogIn, WifiOff, ArrowLeft, Loader2 } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import logo from '../assets/logo.png';
 
 export function LoginScreen() {
-  const { refreshAccounts } = useStore();
+  const { refreshAccounts } = usePick('refreshAccounts');
   const [busy, setBusy] = useState(false);
   const [showOffline, setShowOffline] = useState(false);
   const [username, setUsername] = useState('');

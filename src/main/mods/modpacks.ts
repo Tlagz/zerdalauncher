@@ -2,10 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import AdmZip from 'adm-zip';
-import { downloadFile } from '../utils/http';
+import { downloadFile, mapLimit, sha1File } from '../utils/http';
 import { readJson, writeJson } from '../utils/store';
 import { paths, instanceDir, instanceGameDir } from '../utils/paths';
-import { createInstance, getInstance } from '../minecraft/instances';
+import { createInstance, deleteInstance, getInstance, type CreateOptions } from '../minecraft/instances';
 import { identifyContent, installedHashes } from './index';
 import { latestLoaderVersion } from '../modloaders/latest';
 import * as modrinth from './modrinth';
@@ -29,15 +29,51 @@ function baseName(file: string): string {
   return file.endsWith('.disabled') ? file.slice(0, -'.disabled'.length) : file;
 }
 
-async function mapLimit<T>(items: T[], limit: number, fn: (item: T, i: number) => Promise<void>): Promise<void> {
-  let idx = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (idx < items.length) {
-      const i = idx++;
-      await fn(items[i], i);
+/** Create an instance and fill it; when that fails, don't leave a broken half of it on the list. */
+async function newInstance(opts: CreateOptions, fill: (instanceId: string) => Promise<void>): Promise<string> {
+  const inst = createInstance(opts);
+  try {
+    await fill(inst.id);
+  } catch (e) {
+    try {
+      deleteInstance(inst.id);
+    } catch {
+      /* the original error matters more */
     }
-  });
-  await Promise.all(workers);
+    throw e;
+  }
+  return inst.id;
+}
+
+/** Try each mirror until one works. */
+async function downloadFromAny(urls: string[], dest: string, sha1?: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      return await downloadFile(urls[i], dest, sha1);
+    } catch (e) {
+      if (i >= urls.length - 1) throw e;
+    }
+  }
+}
+
+type ContentMeta = Record<string, { provider: string; projectId: string; fileId: string; title: string }>;
+
+/** Which list (mods.json, …) in the instance folder describes files of a game subfolder. */
+const META_FILES: Record<string, string> = { mods: 'mods.json', resourcepacks: 'resourcepacks.json', shaderpacks: 'shaderpacks.json' };
+const metaFileFor = (rel: string): string | undefined => META_FILES[rel.replace(/\\/g, '/').split('/')[0]];
+
+/** Change the lists of installed content: forget `removed` files, remember `added` ones. */
+function updateMeta(instanceId: string, removed: string[], added: Array<{ rel: string; meta: ContentMeta[string] }>): void {
+  for (const file of Object.values(META_FILES)) {
+    const target = path.join(instanceDir(instanceId), file);
+    const gone = removed.filter((rel) => metaFileFor(rel) === file);
+    const fresh = added.filter((a) => metaFileFor(a.rel) === file);
+    if (!gone.length && !fresh.length) continue;
+    const meta = readJson<ContentMeta>(target, {});
+    for (const rel of gone) delete meta[baseName(path.basename(rel))];
+    for (const a of fresh) meta[baseName(path.basename(a.rel))] = a.meta;
+    writeJson(target, meta);
+  }
 }
 
 /** Join a pack-supplied relative path onto the game folder, refusing anything that escapes it. */
@@ -108,25 +144,16 @@ async function installFromMrpack(zip: AdmZip, name: string, progress: PackProgre
   if (!mc) throw new Error('Modpack nie określa wersji Minecraft.');
   const { loader, loaderVersion } = mapMrLoader(index.dependencies);
 
-  const inst = createInstance({
-    name: name || index.name,
-    mcVersion: mc,
-    loader,
-    loaderVersion,
-    ramMb: defaultRam()
+  return newInstance({ name: name || index.name, mcVersion: mc, loader, loaderVersion, ramMb: defaultRam() }, async (id) => {
+    const gameDir = instanceGameDir(id);
+    const wanted = index.files.filter((f) => f.env?.client !== 'unsupported' && f.downloads?.[0]);
+    let done = 0;
+    await mapLimit(wanted, 8, async (f) => {
+      await downloadFromAny(f.downloads, safeJoin(gameDir, f.path), f.hashes?.sha1);
+      progress(++done, wanted.length, f.path);
+    });
+    extractOverrides(zip, gameDir, ['overrides/', 'client-overrides/']);
   });
-  const gameDir = instanceGameDir(inst.id);
-
-  const wanted = index.files.filter((f) => f.env?.client !== 'unsupported' && f.downloads?.[0]);
-  let done = 0;
-  await mapLimit(wanted, 8, async (f) => {
-    const dest = safeJoin(gameDir, f.path);
-    await downloadFile(f.downloads[0], dest, f.hashes?.sha1);
-    progress(++done, wanted.length, f.path);
-  });
-
-  extractOverrides(zip, gameDir, ['overrides/', 'client-overrides/']);
-  return inst.id;
 }
 
 // ---------- ZerdaLauncher .zerda ----------
@@ -147,7 +174,6 @@ interface ZerdaManifest {
   ramMb: number;
   files: ZerdaFile[];
 }
-type ModsMeta = Record<string, { provider: string; projectId: string; fileId: string; title: string }>;
 
 function readZerdaManifest(zip: AdmZip): ZerdaManifest {
   const entry = zip.getEntry(ZERDA_MANIFEST);
@@ -155,87 +181,135 @@ function readZerdaManifest(zip: AdmZip): ZerdaManifest {
   return JSON.parse(entry.getData().toString('utf8')) as ZerdaManifest;
 }
 
+/** The player's own files: a pack may supply them once, an update never touches them. */
+const isPlayerFile = (rel: string) =>
+  /^saves\//i.test(rel) || ['options.txt', 'optionsof.txt', 'optionsshaders.txt', 'servers.dat'].includes(rel.toLowerCase());
+
 /**
  * Put a .zerda's content into an instance and return the relative paths it
- * wrote. With `previous` (an update), files the old pack version wrote are
- * removed first, and the player's own settings and worlds are left alone.
+ * wrote. With `previous` (an update), files only the old pack version had are
+ * removed, mods the player switched off stay off, and the player's settings
+ * and worlds are left alone. Everything is downloaded before the first file is
+ * touched, so a lost connection leaves the old version working.
  */
 async function applyZerda(zip: AdmZip, instanceId: string, progress: PackProgress, previous?: string[]): Promise<string[]> {
   const manifest = readZerdaManifest(zip);
   const gameDir = instanceGameDir(instanceId);
-  const metaFile = path.join(instanceDir(instanceId), 'mods.json');
-  const modsMeta: ModsMeta = previous ? readJson<ModsMeta>(metaFile, {}) : {};
-
-  if (previous) {
-    for (const rel of previous) {
-      try {
-        fs.rmSync(safeJoin(gameDir, rel), { force: true });
-        fs.rmSync(safeJoin(gameDir, rel + '.disabled'), { force: true });
-      } catch {
-        /* already gone */
-      }
-      delete modsMeta[baseName(path.basename(rel))];
-    }
-  }
-
-  const written: string[] = [];
-  let done = 0;
   const files = manifest.files ?? [];
-  await mapLimit(files, 8, async (f) => {
-    // Re-resolve a fresh download URL from Modrinth via the stored version id.
-    const resolved = await modrinth.getVersionById(f.fileId);
-    const dest = safeJoin(gameDir, f.path);
-    await downloadFile(resolved.url, dest, resolved.sha1);
-    written.push(f.path);
-    modsMeta[baseName(path.basename(f.path))] = {
-      provider: f.provider,
-      projectId: f.projectId,
-      fileId: f.fileId,
-      title: resolved.displayName
-    };
-    progress(++done, files.length, f.path);
-  });
+  // Re-resolve fresh download URLs from Modrinth via the stored version ids.
+  progress(0, files.length, 'Sprawdzam mody…');
+  const versions = new Map((await modrinth.versionsByIds([...new Set(files.map((f) => f.fileId))])).map((v) => [v.fileId, v]));
+  const gone = files.filter((f) => !versions.get(f.fileId)?.url);
+  if (gone.length) throw new Error(`Tych plików nie ma już na Modrinth: ${gone.map((f) => path.basename(f.path)).join(', ')}`);
 
-  writeJson(metaFile, modsMeta);
-  // On an update the player's options, server list and worlds win over the pack's.
-  const keep = (rel: string) =>
-    !!previous &&
-    (rel.startsWith('saves/') ||
-      (['options.txt', 'optionsof.txt', 'optionsshaders.txt', 'servers.dat'].includes(rel) &&
-        fs.existsSync(path.join(gameDir, rel))));
-  written.push(...extractOverrides(zip, gameDir, ['overrides/'], keep));
-  return written;
+  // On the same disk as the game folder, so moving files into place is instant.
+  const staging = fs.mkdtempSync(path.join(instanceDir(instanceId), 'pack-'));
+  try {
+    let done = 0;
+    await mapLimit(files, 8, async (f) => {
+      const v = versions.get(f.fileId)!;
+      const dest = safeJoin(staging, f.path);
+      const current = safeJoin(gameDir, f.path);
+      // Unchanged since the last version: take the copy that's already here.
+      const have = v.sha1 ? [current, current + '.disabled'].find((p) => fs.existsSync(p)) : undefined;
+      if (have && (await sha1File(have)) === v.sha1) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        await fs.promises.copyFile(have, dest);
+      } else {
+        await downloadFile(v.url, dest, v.sha1);
+      }
+      progress(++done, files.length, f.path);
+    });
+    const keep = (rel: string) =>
+      !!previous && isPlayerFile(rel) && (/^saves\//i.test(rel) || fs.existsSync(path.join(gameDir, rel)));
+    const written = [...new Set([...files.map((f) => f.path), ...extractOverrides(zip, staging, ['overrides/'], keep)])];
+
+    // From here on only quick file moves are left.
+    const modrinthMods = new Set(files.map((f) => f.projectId));
+    const removable = (previous ?? []).filter((rel) => !isPlayerFile(rel));
+    // A pack mod the player updated by hand has another file name; two versions
+    // of one mod would stop the game from starting.
+    if (previous) {
+      const installed = readJson<ContentMeta>(path.join(instanceDir(instanceId), 'mods.json'), {});
+      for (const [file, m] of Object.entries(installed)) {
+        const rel = `mods/${path.basename(file)}`;
+        if (m.provider === 'modrinth' && modrinthMods.has(m.projectId) && !removable.includes(rel)) removable.push(rel);
+      }
+    }
+    const switchedOff = disabledContent(instanceId, removable, modrinthMods);
+    const incoming = new Set(written.map((rel) => path.resolve(gameDir, rel).toLowerCase()));
+    for (const rel of removable) {
+      const file = safeJoin(gameDir, rel);
+      fs.rmSync(file + '.disabled', { force: true });
+      if (!incoming.has(file.toLowerCase())) fs.rmSync(file, { force: true });
+    }
+    for (const rel of written) {
+      const dest = safeJoin(gameDir, rel);
+      const project = files.find((f) => f.path === rel)?.projectId;
+      const off = switchedOff.paths.has(rel) || (!!project && switchedOff.projects.has(project));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (off) fs.rmSync(dest, { force: true });
+      fs.renameSync(safeJoin(staging, rel), off ? dest + '.disabled' : dest);
+    }
+    updateMeta(
+      instanceId,
+      removable,
+      files.map((f) => ({
+        rel: f.path,
+        meta: { provider: f.provider, projectId: f.projectId, fileId: f.fileId, title: versions.get(f.fileId)!.displayName }
+      }))
+    );
+    return written;
+  } catch (e) {
+    if (['EBUSY', 'EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')) {
+      throw new Error('Pliki tej instancji są używane. Zamknij grę i spróbuj ponownie.');
+    }
+    throw e;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
-async function installFromZerda(zip: AdmZip, name: string, progress: PackProgress): Promise<string> {
+/** Pack files the player switched off, by path and (as names change between versions) by Modrinth project. */
+function disabledContent(instanceId: string, packFiles: string[], projects: Set<string>): { paths: Set<string>; projects: Set<string> } {
+  const gameDir = instanceGameDir(instanceId);
+  const out = { paths: new Set<string>(), projects: new Set<string>() };
+  for (const rel of packFiles) {
+    const metaFile = metaFileFor(rel);
+    // Shipped as ".disabled" by the pack itself: not the player's choice.
+    if (!metaFile || rel.endsWith('.disabled') || !fs.existsSync(path.join(gameDir, rel + '.disabled'))) continue;
+    out.paths.add(rel);
+    const project = readJson<ContentMeta>(path.join(instanceDir(instanceId), metaFile), {})[path.basename(rel)]?.projectId;
+    if (project && projects.has(project)) out.projects.add(project);
+  }
+  return out;
+}
+
+async function installFromZerda(zip: AdmZip, name: string, progress: PackProgress): Promise<{ instanceId: string; files: string[] }> {
   const manifest = readZerdaManifest(zip);
-  const inst = createInstance({
-    name: name || manifest.name,
-    mcVersion: manifest.mcVersion,
-    loader: manifest.loader,
-    loaderVersion: manifest.loaderVersion,
-    ramMb: manifest.ramMb || defaultRam()
-  });
-  await applyZerda(zip, inst.id, progress);
-  return inst.id;
+  let files: string[] = [];
+  const instanceId = await newInstance(
+    {
+      name: name || manifest.name,
+      mcVersion: manifest.mcVersion,
+      loader: manifest.loader,
+      loaderVersion: manifest.loaderVersion,
+      ramMb: manifest.ramMb || defaultRam()
+    },
+    async (id) => {
+      files = await applyZerda(zip, id, progress);
+    }
+  );
+  return { instanceId, files };
 }
 
 /** Install a .zerda as a new instance; also returns which files came from the pack. */
-export async function installZerdaTracked(
+export function installZerdaTracked(
   filePath: string,
   name: string,
   progress: PackProgress
 ): Promise<{ instanceId: string; files: string[] }> {
-  const zip = new AdmZip(filePath);
-  const manifest = readZerdaManifest(zip);
-  const inst = createInstance({
-    name: name || manifest.name,
-    mcVersion: manifest.mcVersion,
-    loader: manifest.loader,
-    loaderVersion: manifest.loaderVersion,
-    ramMb: manifest.ramMb || defaultRam()
-  });
-  return { instanceId: inst.id, files: await applyZerda(zip, inst.id, progress) };
+  return installFromZerda(new AdmZip(filePath), name, progress);
 }
 
 /** Update an instance in place from a newer .zerda of the same pack. */
@@ -286,46 +360,49 @@ async function installFromCfZip(zip: AdmZip, name: string, progress: PackProgres
   if (!mc) throw new Error('Modpack nie określa wersji Minecraft.');
   const { loader, loaderVersion } = mapCfLoader(manifest.minecraft.modLoaders ?? []);
 
-  const inst = createInstance({
-    name: name || manifest.name,
-    mcVersion: mc,
-    loader,
-    loaderVersion,
-    ramMb: defaultRam()
-  });
-  const gameDir = instanceGameDir(inst.id);
-  const modsMeta: ModsMeta = {};
+  return newInstance({ name: name || manifest.name, mcVersion: mc, loader, loaderVersion, ramMb: defaultRam() }, async (id) => {
+    const gameDir = instanceGameDir(id);
 
-  // Resolve every {projectID, fileID} pair to a real download URL in one request.
-  progress(0, 1, 'Pobieram listę modów…');
-  const wanted = manifest.files ?? [];
-  const resolved = await curseforge.getFilesByIds(wanted.map((f) => f.fileID));
-  const byId = new Map(resolved.map((r) => [r.fileId, r]));
+    // Resolve every {projectID, fileID} pair to a real download URL in one request.
+    progress(0, 1, 'Pobieram listę modów…');
+    const wanted = manifest.files ?? [];
+    const resolved = await curseforge.getFilesByIds(wanted.map((f) => f.fileID));
+    const byId = new Map(resolved.map((r) => [r.fileId, r]));
+    const projects = await curseforge.getProjects(wanted.map((f) => f.projectID)).catch(() => new Map<string, curseforge.CfProject>());
 
-  let done = 0;
-  await mapLimit(wanted, 8, async (f) => {
-    const r = byId.get(String(f.fileID));
-    if (r?.url) {
+    let done = 0;
+    const added: Parameters<typeof updateMeta>[2] = [];
+    const missing: string[] = [];
+    await mapLimit(wanted, 8, async (f) => {
+      const r = byId.get(String(f.fileID));
+      const project = projects.get(String(f.projectID));
+      // Packs list resource packs and shaders next to mods.
+      const rel = r && `${project?.folder ?? 'mods'}/${path.basename(r.fileName)}`;
       try {
-        const dest = path.join(gameDir, 'mods', r.fileName);
-        await downloadFile(r.url, dest, r.sha1);
-        modsMeta[baseName(r.fileName)] = {
-          provider: 'curseforge',
-          projectId: r.projectId,
-          fileId: r.fileId,
-          title: r.displayName
-        };
+        if (!r?.url || !rel) throw new Error('no file');
+        await downloadFile(r.url, safeJoin(gameDir, rel), r.sha1);
+        added.push({ rel, meta: { provider: 'curseforge', projectId: r.projectId, fileId: r.fileId, title: r.displayName } });
       } catch {
-        /* a single blocked/removed file shouldn't abort the whole pack */
+        // A single blocked or removed file shouldn't abort the whole pack, but the player must know.
+        missing.push(project?.name ?? r?.displayName ?? `CurseForge ${f.projectID}`);
       }
+      progress(++done, wanted.length, r?.fileName ?? `mod ${f.projectID}`);
+    });
+    if (missing.length && missing.length === wanted.length) {
+      throw new Error('Nie udało się pobrać żadnego pliku z CurseForge. Sprawdź połączenie i spróbuj ponownie.');
     }
-    progress(++done, wanted.length, r?.fileName ?? `mod ${f.projectID}`);
-  });
 
-  writeJson(path.join(instanceDir(inst.id), 'mods.json'), modsMeta);
-  const overridesPrefix = (manifest.overrides ?? 'overrides').replace(/\/+$/, '') + '/';
-  extractOverrides(zip, gameDir, [overridesPrefix]);
-  return inst.id;
+    updateMeta(id, [], added);
+    const overridesPrefix = (manifest.overrides ?? 'overrides').replace(/\/+$/, '') + '/';
+    extractOverrides(zip, gameDir, [overridesPrefix]);
+    if (missing.length) onMissing?.(missing);
+  });
+}
+
+/** Told about pack files that couldn't be downloaded (set by ipc.ts, shown as a dialog). */
+let onMissing: ((names: string[]) => void) | null = null;
+export function onMissingPackFiles(cb: (names: string[]) => void): void {
+  onMissing = cb;
 }
 
 // ---------- public API ----------
@@ -334,16 +411,24 @@ async function installFromCfZip(zip: AdmZip, name: string, progress: PackProgres
 async function installCfModpackFile(file: ModFile, progress: PackProgress): Promise<string> {
   if (!file.url) throw new Error('Ten plik modpacka nie ma adresu pobierania.');
   const zipPath = path.join(paths.cache, `cfpack-${file.fileId}.zip`);
-  await downloadFile(file.url, zipPath, file.sha1);
-  return installFromCfZip(new AdmZip(zipPath), file.displayName, progress);
+  try {
+    await downloadFile(file.url, zipPath, file.sha1);
+    return await installFromCfZip(new AdmZip(zipPath), file.displayName, progress);
+  } finally {
+    fs.rmSync(zipPath, { force: true });
+  }
 }
 
 /** Download a resolved Modrinth .mrpack file and install it as a new instance. */
 async function installMrModpackFile(file: ModFile, progress: PackProgress): Promise<string> {
   if (!file.url) throw new Error('Ten plik modpacka nie ma adresu pobierania.');
   const mrpackPath = path.join(paths.cache, `pack-${file.fileId}.mrpack`);
-  await downloadFile(file.url, mrpackPath, file.sha1);
-  return installFromMrpack(new AdmZip(mrpackPath), file.displayName, progress);
+  try {
+    await downloadFile(file.url, mrpackPath, file.sha1);
+    return await installFromMrpack(new AdmZip(mrpackPath), file.displayName, progress);
+  } finally {
+    fs.rmSync(mrpackPath, { force: true });
+  }
 }
 
 /** List the available versions (files) of a modpack project, newest first. */
@@ -405,15 +490,15 @@ export async function installModrinthModpack(projectId: string, progress: PackPr
 export async function importPackFile(filePath: string, progress: PackProgress): Promise<string> {
   const zip = new AdmZip(filePath);
   if (zip.getEntry(MR_INDEX)) return installFromMrpack(zip, '', progress);
-  if (zip.getEntry(ZERDA_MANIFEST)) return installFromZerda(zip, '', progress);
+  if (zip.getEntry(ZERDA_MANIFEST)) return (await installFromZerda(zip, '', progress)).instanceId;
   if (zip.getEntry(CF_MANIFEST)) return installFromCfZip(zip, '', progress);
   throw new Error('Nieobsługiwany plik — oczekiwano .mrpack, .zerda lub .zip (CurseForge).');
 }
 
 const PACK_DIRS: Array<{ dir: string; kind: ContentKind; ext: RegExp; opt?: keyof ExportOptions }> = [
-  { dir: 'mods', kind: 'mod', ext: /.jar(.disabled)?$/i },
-  { dir: 'resourcepacks', kind: 'resourcepack', ext: /.zip(.disabled)?$/i, opt: 'resourcepacks' },
-  { dir: 'shaderpacks', kind: 'shader', ext: /.zip(.disabled)?$/i, opt: 'shaderpacks' }
+  { dir: 'mods', kind: 'mod', ext: /\.jar(\.disabled)?$/i },
+  { dir: 'resourcepacks', kind: 'resourcepack', ext: /\.zip(\.disabled)?$/i, opt: 'resourcepacks' },
+  { dir: 'shaderpacks', kind: 'shader', ext: /\.zip(\.disabled)?$/i, opt: 'shaderpacks' }
 ];
 const MR_LOADER_KEY: Record<string, string> = { fabric: 'fabric-loader', forge: 'forge', neoforge: 'neoforge' };
 

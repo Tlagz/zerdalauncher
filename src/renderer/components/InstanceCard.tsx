@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Star, ChevronRight, Clock, Gamepad2, Globe, Download } from 'lucide-react';
 import { LaunchButton } from './LaunchButton';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { useLaunch } from '../hooks/useLaunch';
 import { InstanceIcon } from './InstanceIcon';
 import { alertDialog, showToast } from '../ui/feedback';
@@ -18,7 +18,7 @@ export function InstanceCard({
   /** Carries the shared-element names for the card ↔ detail transition. */
   morph?: boolean;
 }) {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = usePick('refreshInstances');
   const { isLaunching, isRunning, launch, stop } = useLaunch(instance);
   const [dragOver, setDragOver] = useState(false);
   const playtime = formatPlaytime(instance.playtimeMs);

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'child_process';
-import path from 'path';
+import { app } from 'electron';
 import { paths, instanceGameDir } from '../utils/paths';
 import { evaluateRules, VersionData, ArgumentItem } from './manifest';
 import type { Account, Instance } from '../../shared/types';
@@ -31,11 +31,12 @@ export function launchGame(opts: LaunchOptions): ChildProcess {
     `-Xms${Math.min(512, instance.ramMb)}M`,
     `-Djava.library.path=${prepared.nativesDir}`,
     `-Dminecraft.launcher.brand=ZerdaLauncher`,
-    `-Dminecraft.launcher.version=0.1.0`
+    `-Dminecraft.launcher.version=${app.getVersion()}`
   ];
+  if (prepared.loggingArg) jvmArgs.push(prepared.loggingArg);
 
   if (instance.jvmArgs?.trim()) {
-    jvmArgs.push(...instance.jvmArgs.trim().split(/\s+/));
+    jvmArgs.push(...splitArgs(instance.jvmArgs));
   }
 
   // Manifest jvm args (post-1.13)
@@ -75,7 +76,7 @@ export function launchGame(opts: LaunchOptions): ChildProcess {
   const args = [...jvmArgs, mainClass, ...gameArgs];
   // The log is shown in the console and copied into bug reports — never leak the session token.
   const shown = args.map((a, i) => (args[i - 1] === '--accessToken' ? '<ukryty>' : a));
-  opts.onLog?.(`[launch] ${javaExe} ${shown.join(' ')}`);
+  opts.onLog?.(`[launch] ${javaExe} ${shown.join(' ')}\n`);
 
   const child = spawn(javaExe, args, {
     cwd: gameDir,
@@ -83,8 +84,9 @@ export function launchGame(opts: LaunchOptions): ChildProcess {
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
-  child.stdout?.on('data', (b) => opts.onLog?.(b.toString()));
-  child.stderr?.on('data', (b) => opts.onLog?.(b.toString()));
+  // Decoded as a stream: a character split between two chunks must not break.
+  child.stdout?.setEncoding('utf8').on('data', (text: string) => opts.onLog?.(text));
+  child.stderr?.setEncoding('utf8').on('data', (text: string) => opts.onLog?.(text));
   let exited = false;
   const finish = (code: number | null) => {
     if (exited) return;
@@ -98,6 +100,11 @@ export function launchGame(opts: LaunchOptions): ChildProcess {
     finish(-1);
   });
   return child;
+}
+
+/** Split a line of JVM arguments on spaces, keeping "quoted parts" together. */
+export function splitArgs(line: string): string[] {
+  return [...line.matchAll(/(?:[^\s"]|"[^"]*")+/g)].map((m) => m[0].replace(/"/g, ''));
 }
 
 /** Quick Play arrived in 1.20 (and every year-numbered version like 26.x). */
@@ -149,14 +156,14 @@ function substituteVars(
     version_type: data.type,
     natives_directory: prepared.nativesDir,
     launcher_name: 'ZerdaLauncher',
-    launcher_version: '0.1.0',
+    launcher_version: app.getVersion(),
     classpath,
     // Required by modern Forge / NeoForge for the BootstrapLauncher module path.
     library_directory: paths.libraries,
     classpath_separator: process.platform === 'win32' ? ';' : ':',
     user_properties: '{}',
     auth_session: account.accessToken ?? '0',
-    game_assets: path.join(paths.assets, 'virtual', 'legacy')
+    game_assets: prepared.gameAssetsDir
   };
   return template.replace(/\$\{([^}]+)\}/g, (_, key) => vars[key] ?? `\${${key}}`);
 }

@@ -49,9 +49,20 @@ function readManifest(instanceId: string, kind: ContentKind): ContentManifest {
 function writeManifest(instanceId: string, kind: ContentKind, m: ContentManifest): void {
   writeJson(manifestPath(instanceId, kind), m);
 }
+/**
+ * Change the manifest in one go. Never keep a manifest across an await: two
+ * installs running side by side would overwrite each other's entries.
+ */
+function editManifest(instanceId: string, kind: ContentKind, edit: (m: ContentManifest) => void): void {
+  const m = readManifest(instanceId, kind);
+  edit(m);
+  writeManifest(instanceId, kind, m);
+}
 function contentDir(instanceId: string, kind: ContentKind): string {
   return path.join(instanceGameDir(instanceId), FOLDERS[kind]);
 }
+/** Windows file names ignore case. */
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 function baseName(fileName: string): string {
   return fileName.endsWith(DISABLED) ? fileName.slice(0, -DISABLED.length) : fileName;
 }
@@ -140,32 +151,49 @@ export async function installContent(
 
   const dir = contentDir(instanceId, kind);
   fs.mkdirSync(dir, { recursive: true });
-  const manifest = readManifest(instanceId, kind);
   const visited = new Set<string>();
   const resolveDeps = kind === 'mod' && withDeps;
+  // Hand-added copies of the same mod count as installed too.
+  if (kind === 'mod') await identifyContent(instanceId, kind).catch(() => undefined);
+  const installedCopies = (f: { provider: ModProvider; projectId: string }) =>
+    listInstalledContent(instanceId, kind).filter((m) => m.provider === f.provider && m.projectId === f.projectId);
 
   const installOne = async (f: ModFile, icon?: string): Promise<void> => {
     if (visited.has(f.projectId)) return;
     visited.add(f.projectId);
 
-    const dest = path.join(dir, f.fileName);
-    if (!fs.existsSync(dest) && !fs.existsSync(dest + DISABLED)) {
-      await downloadFile(f.url, dest, f.sha1);
+    const fileName = path.basename(f.fileName);
+    const dest = path.join(dir, fileName);
+    // Two versions of one mod in the folder stop the game from starting, so the
+    // previous one goes away — after the new one is safely downloaded.
+    const previous = kind === 'mod' ? installedCopies(f) : [];
+    // Same file name doesn't mean same content: downloadFile compares the hash.
+    await downloadFile(f.url, dest, f.sha1);
+    removeFile(dest + DISABLED);
+    for (const m of previous) {
+      if (!sameName(baseName(m.fileName), fileName)) removeFile(path.join(dir, m.fileName));
     }
-    manifest[baseName(f.fileName)] = {
-      provider: f.provider,
-      projectId: f.projectId,
-      fileId: f.fileId,
-      title: f.displayName,
-      // Icon for the primary file comes from the search result; deps are
-      // backfilled lazily by fetchInstalledIcons.
-      iconUrl: icon ?? manifest[baseName(f.fileName)]?.iconUrl
-    };
+
+    editManifest(instanceId, kind, (manifest) => {
+      const old = manifest[fileName] ?? manifest[baseName(previous[0]?.fileName ?? '')];
+      for (const m of previous) delete manifest[baseName(m.fileName)];
+      manifest[fileName] = {
+        provider: f.provider,
+        projectId: f.projectId,
+        fileId: f.fileId,
+        title: f.displayName,
+        // Icon for the primary file comes from the search result; deps are
+        // backfilled lazily by fetchInstalledIcons.
+        iconUrl: icon ?? old?.iconUrl
+      };
+    });
 
     if (resolveDeps) {
       for (const dep of f.dependencies) {
         if (dep.type !== 'required' || !dep.projectId) continue;
         if (visited.has(dep.projectId)) continue;
+        // Already there (in whatever version the player chose): leave it alone.
+        if (installedCopies({ provider: f.provider, projectId: dep.projectId }).some((m) => m.enabled)) continue;
         try {
           const depFile = await bestFileFor(f.provider, dep.projectId, instance.mcVersion, instance.loader);
           if (depFile) await installOne(depFile);
@@ -177,7 +205,6 @@ export async function installContent(
   };
 
   await installOne(file, iconUrl);
-  writeManifest(instanceId, kind, manifest);
   return listInstalledContent(instanceId, kind);
 }
 
@@ -190,12 +217,7 @@ export function addLocalContent(
   const dir = contentDir(instanceId, kind);
   fs.mkdirSync(dir, { recursive: true });
   for (const src of filePaths) {
-    if (!EXT[kind].test(src)) continue;
-    try {
-      fs.copyFileSync(src, path.join(dir, path.basename(src)));
-    } catch {
-      /* skip unreadable files */
-    }
+    if (EXT[kind].test(src)) fs.copyFileSync(src, path.join(dir, path.basename(src)));
   }
   return listInstalledContent(instanceId, kind);
 }
@@ -242,12 +264,11 @@ export async function fetchInstalledIcons(
   kind: ContentKind
 ): Promise<InstalledMod[]> {
   await identifyContent(instanceId, kind).catch(() => undefined);
-  const manifest = readManifest(instanceId, kind);
   const installed = listInstalledContent(instanceId, kind);
   const missing = installed.filter((m) => m.provider && m.projectId && !m.iconUrl);
   if (missing.length === 0) return installed;
 
-  let changed = false;
+  const icons: Record<string, string> = {};
   await Promise.all(
     missing.map(async (m) => {
       try {
@@ -255,17 +276,17 @@ export async function fetchInstalledIcons(
           m.provider === 'curseforge'
             ? await curseforge.getProjectIcon(m.projectId!)
             : await modrinth.getProjectIcon(m.projectId!);
-        const entry = manifest[baseName(m.fileName)];
-        if (icon && entry) {
-          entry.iconUrl = icon;
-          changed = true;
-        }
+        if (icon) icons[baseName(m.fileName)] = icon;
       } catch {
         /* provider error — leave without an icon */
       }
     })
   );
-  if (changed) writeManifest(instanceId, kind, manifest);
+  if (Object.keys(icons).length) {
+    editManifest(instanceId, kind, (manifest) => {
+      for (const [file, icon] of Object.entries(icons)) if (manifest[file]) manifest[file].iconUrl = icon;
+    });
+  }
   return listInstalledContent(instanceId, kind);
 }
 
@@ -280,7 +301,13 @@ export function toggleContent(
   if (!fs.existsSync(current)) throw new Error('Nie znaleziono pliku.');
   const base = baseName(fileName);
   const target = path.join(dir, enabled ? base : base + DISABLED);
-  if (current !== target) fs.renameSync(current, target);
+  if (current !== target) {
+    try {
+      fs.renameSync(current, target);
+    } catch (e) {
+      throw lockedError(fileName, e);
+    }
+  }
   return listInstalledContent(instanceId, kind);
 }
 
@@ -290,15 +317,25 @@ export function deleteContent(
   fileName: string
 ): InstalledMod[] {
   const dir = contentDir(instanceId, kind);
-  try {
-    fs.rmSync(path.join(dir, fileName), { force: true });
-  } catch {
-    /* ignore */
-  }
-  const manifest = readManifest(instanceId, kind);
-  delete manifest[baseName(fileName)];
-  writeManifest(instanceId, kind, manifest);
+  removeFile(path.join(dir, fileName));
+  editManifest(instanceId, kind, (manifest) => {
+    delete manifest[baseName(fileName)];
+  });
   return listInstalledContent(instanceId, kind);
+}
+
+// Windows keeps a mod's file locked while the game is running.
+function lockedError(file: string, e: unknown): Error {
+  return ['EBUSY', 'EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')
+    ? new Error(`Plik „${path.basename(file)}" jest używany. Zamknij grę i spróbuj ponownie.`)
+    : (e as Error);
+}
+function removeFile(file: string): void {
+  try {
+    fs.rmSync(file, { force: true });
+  } catch (e) {
+    throw lockedError(file, e);
+  }
 }
 
 // ---------- identification by hash ----------
@@ -349,22 +386,25 @@ export async function identifyContent(instanceId: string, kind: ContentKind): Pr
     .projectsByIds([...new Set(Object.values(found).map((v) => v.projectId))])
     .catch(() => []);
   const byId = new Map(projects.map((p) => [p.id, p]));
-  for (const [file, h] of untracked) {
-    const v = found[h];
-    if (!v) {
-      unknownHashes.add(h);
-      continue;
+  editManifest(instanceId, kind, (current) => {
+    for (const [file, h] of untracked) {
+      const v = found[h];
+      if (!v) {
+        unknownHashes.add(h);
+        continue;
+      }
+      // Installed through the launcher in the meantime.
+      if (current[baseName(file)]) continue;
+      const p = byId.get(v.projectId);
+      current[baseName(file)] = {
+        provider: 'modrinth',
+        projectId: v.projectId,
+        fileId: v.fileId,
+        title: p?.title ?? v.displayName,
+        iconUrl: p?.icon_url
+      };
     }
-    const p = byId.get(v.projectId);
-    manifest[baseName(file)] = {
-      provider: 'modrinth',
-      projectId: v.projectId,
-      fileId: v.fileId,
-      title: p?.title ?? v.displayName,
-      iconUrl: p?.icon_url
-    };
-  }
-  writeManifest(instanceId, kind, manifest);
+  });
 }
 
 // ---------- updates ----------
@@ -428,32 +468,20 @@ export async function updateContent(
   newFile: ModFile
 ): Promise<InstalledMod[]> {
   const dir = contentDir(instanceId, kind);
-  const wasDisabled = fileName.endsWith(DISABLED);
-
+  const newName = path.basename(newFile.fileName);
   await installContent(instanceId, kind, newFile, true);
 
-  // Remove the old file + manifest entry if the filename actually changed.
-  if (baseName(fileName) !== baseName(newFile.fileName)) {
-    try {
-      fs.rmSync(path.join(dir, fileName), { force: true });
-    } catch {
-      /* ignore */
-    }
-    const manifest = readManifest(instanceId, kind);
-    delete manifest[baseName(fileName)];
-    writeManifest(instanceId, kind, manifest);
+  // installContent replaces other versions of a mod by itself; this covers
+  // resource packs, shaders and files that weren't recognised.
+  if (!sameName(baseName(fileName), newName)) {
+    removeFile(path.join(dir, fileName));
+    editManifest(instanceId, kind, (manifest) => {
+      delete manifest[baseName(fileName)];
+    });
   }
 
   // Carry over the disabled state to the freshly installed file.
-  if (wasDisabled) {
-    const enabledPath = path.join(dir, newFile.fileName);
-    if (fs.existsSync(enabledPath)) {
-      try {
-        fs.renameSync(enabledPath, enabledPath + DISABLED);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
+  const enabledPath = path.join(dir, newName);
+  if (fileName.endsWith(DISABLED) && fs.existsSync(enabledPath)) fs.renameSync(enabledPath, enabledPath + DISABLED);
   return listInstalledContent(instanceId, kind);
 }

@@ -149,7 +149,7 @@ export interface ServerInstance {
 
 export interface ServerStatus {
   id: string;
-  state: 'stopped' | 'starting' | 'running' | 'error';
+  state: 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
   message?: string;
 }
 

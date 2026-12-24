@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useStore } from '../store';
+import { usePick } from '../store';
 import { LoaderIcon } from './InstanceIcon';
 import type { LoaderVersionInfo, ModLoader } from '../../shared/types';
 
@@ -11,7 +11,7 @@ interface Props {
 }
 
 export function CreateInstanceModal({ onClose, initialVersion }: Props) {
-  const { refreshInstances, settings, instances } = useStore();
+  const { refreshInstances, settings, instances } = usePick('refreshInstances', 'settings', 'instances');
   // Start from another instance's controls/graphics (and optionally its server list).
   const [settingsFrom, setSettingsFrom] = useState('');
   const [withServers, setWithServers] = useState(false);

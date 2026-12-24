@@ -5,7 +5,7 @@ import AdmZip from 'adm-zip';
 import { libraryArtifactPath } from '../minecraft/manifest';
 import { getJson, getText, downloadFile } from '../utils/http';
 import { paths } from '../utils/paths';
-import { detectJava } from '../utils/java';
+import { copyMissing, hasVersion } from './installed';
 import { runServerInstaller } from './serverInstaller';
 import type { LoaderVersionInfo } from '../../shared/types';
 
@@ -83,7 +83,7 @@ export async function forgeVersionsFor(mcVersion: string): Promise<LoaderVersion
  * launcher's data root. This writes a versions/<id>/<id>.json that we can then
  * resolve through the regular pipeline (inheritsFrom -> vanilla).
  */
-export async function installForge(mcVersion: string, forgeVersion: string): Promise<string> {
+export async function installForge(mcVersion: string, forgeVersion: string, findJava: () => Promise<string>): Promise<string> {
   // Already installed? Skip the (slow) installer entirely.
   const existing = findInstalledForge(mcVersion, forgeVersion);
   if (existing) return existing;
@@ -93,7 +93,7 @@ export async function installForge(mcVersion: string, forgeVersion: string): Pro
   const installerPath = path.join(paths.cache, `forge-${fullVersion}-installer.jar`);
   await downloadFile(FORGE_INSTALLER(fullVersion), installerPath);
 
-  const java = detectJava();
+  const java = await findJava();
 
   // We need a .minecraft-like directory with launcher_profiles.json for the installer
   const fakeRoot = path.join(paths.cache, 'forge-install-root');
@@ -103,13 +103,12 @@ export async function installForge(mcVersion: string, forgeVersion: string): Pro
     fs.writeFileSync(profiles, JSON.stringify({ profiles: {}, selectedProfile: '', clientToken: '' }));
   }
 
-  const run = java ? await runForgeInstaller(java, installerPath, fakeRoot) : null;
-  if (!run || run.code !== 0) {
+  const run = await runForgeInstaller(java, installerPath, fakeRoot);
+  if (run.code !== 0) {
     // Old installers (e.g. 1.7.10) have no headless client mode ("--installClient is
     // not a recognized option"), so do by hand what they would have done.
     const legacyId = installForgeLegacy(installerPath);
     if (legacyId) return legacyId;
-    if (!run) throw new Error('Forge installer wymaga zainstalowanej Javy.');
     throw new Error(`Forge installer zakończył się kodem ${run.code}.\n${run.tail}`);
   }
 
@@ -117,12 +116,12 @@ export async function installForge(mcVersion: string, forgeVersion: string): Pro
   const fakeVersions = path.join(fakeRoot, 'versions');
   if (fs.existsSync(fakeVersions)) {
     for (const v of fs.readdirSync(fakeVersions)) {
-      copyDir(path.join(fakeVersions, v), path.join(paths.versions, v));
+      copyMissing(path.join(fakeVersions, v), path.join(paths.versions, v));
     }
   }
   const fakeLibs = path.join(fakeRoot, 'libraries');
   if (fs.existsSync(fakeLibs)) {
-    copyDir(fakeLibs, paths.libraries);
+    copyMissing(fakeLibs, paths.libraries);
   }
 
   // Find the new version id (the installer names the folder e.g. "1.20.1-forge-47.2.0")
@@ -150,7 +149,7 @@ export async function installForgeServer(
 }
 
 /** Run the installer headless, capturing output so failures are explainable. */
-function runForgeInstaller(
+export function runForgeInstaller(
   java: string,
   installerPath: string,
   fakeRoot: string
@@ -217,19 +216,9 @@ function findInstalledForge(mcVersion: string, forgeVersion: string): string | n
     .find(
       (n) =>
         n.toLowerCase().includes('forge') &&
-        n.includes(mcVersion) &&
-        n.includes(forgeVersion) &&
+        hasVersion(n, mcVersion) &&
+        hasVersion(n, forgeVersion) &&
         fs.existsSync(path.join(paths.versions, n, `${n}.json`))
     );
   return hit ?? null;
-}
-
-function copyDir(src: string, dest: string): void {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const name of fs.readdirSync(src)) {
-    const s = path.join(src, name);
-    const d = path.join(dest, name);
-    if (fs.statSync(s).isDirectory()) copyDir(s, d);
-    else if (!fs.existsSync(d)) fs.copyFileSync(s, d);
-  }
 }

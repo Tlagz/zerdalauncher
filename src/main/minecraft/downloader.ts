@@ -9,8 +9,9 @@ import {
   nativesClassifier,
   libraryArtifactPath
 } from './manifest';
-import { downloadFile, getJson } from '../utils/http';
-import { paths } from '../utils/paths';
+import { downloadFile, mapLimit } from '../utils/http';
+import { paths, instanceGameDir } from '../utils/paths';
+import { writeFileAtomic } from '../utils/store';
 
 export type ProgressCallback = (phase: string, current: number, total: number, msg?: string) => void;
 
@@ -22,6 +23,10 @@ export interface PreparedVersion {
   nativesDir: string;
   classpath: string[];
   assetIndexId: string;
+  /** Where pre-1.7.10 versions look for their sounds and language files. */
+  gameAssetsDir: string;
+  /** Extra JVM argument with the patched log4j configuration (see prepareLogging). */
+  loggingArg?: string;
 }
 
 export async function prepareVersion(
@@ -52,9 +57,13 @@ export async function prepareVersion(
   fs.mkdirSync(nativesDir, { recursive: true });
 
   progress('libraries', 0, libs.length, 'Pobieram biblioteki');
-  for (let i = 0; i < libs.length; i++) {
-    const lib = libs[i];
-    const cpEntries = await downloadLibrary(lib, nativesDir);
+  const libEntries: string[][] = [];
+  let libsDone = 0;
+  await mapLimit(libs, 8, async (lib, i) => {
+    libEntries[i] = await downloadLibrary(lib, nativesDir);
+    progress('libraries', ++libsDone, libs.length, lib.name);
+  });
+  for (const cpEntries of libEntries) {
     // A loader's own libraries commonly re-declare ones vanilla already ships
     // (e.g. commons-lang3) — a duplicate classpath entry crashes NeoForge's/
     // Forge's BootstrapLauncher (union filesystem built from a map, no dupe keys).
@@ -63,7 +72,6 @@ export async function prepareVersion(
       seenClasspathEntries.add(entry);
       classpath.push(entry);
     }
-    progress('libraries', i + 1, libs.length, lib.name);
   }
   classpath.push(clientJar);
 
@@ -71,28 +79,99 @@ export async function prepareVersion(
   progress('assets-index', 0, 1, 'Pobieram indeks zasobów');
   const assetIndexPath = path.join(paths.assets, 'indexes', `${data.assetIndex.id}.json`);
   await downloadFile(data.assetIndex.url, assetIndexPath, data.assetIndex.sha1);
-  const assetIndex = JSON.parse(fs.readFileSync(assetIndexPath, 'utf8')) as {
-    objects: Record<string, { hash: string; size: number }>;
-  };
-  const objects = Object.values(assetIndex.objects);
-  progress('assets', 0, objects.length, 'Pobieram zasoby');
-  let downloaded = 0;
-  const concurrency = 16;
-  for (let i = 0; i < objects.length; i += concurrency) {
-    const batch = objects.slice(i, i + concurrency);
-    await Promise.all(
-      batch.map(async (obj) => {
-        const sub = obj.hash.substring(0, 2);
-        const url = `${RESOURCES_BASE}/${sub}/${obj.hash}`;
-        const dest = path.join(paths.assets, 'objects', sub, obj.hash);
-        await downloadFile(url, dest, obj.hash);
-      })
-    );
-    downloaded += batch.length;
-    progress('assets', downloaded, objects.length);
-  }
+  const assetIndex = JSON.parse(fs.readFileSync(assetIndexPath, 'utf8')) as AssetIndex;
+  await downloadAssets(data.assetIndex, assetIndex, progress);
 
-  return { data, clientJar, nativesDir, classpath, assetIndexId: data.assetIndex.id };
+  return {
+    data,
+    clientJar,
+    nativesDir,
+    classpath,
+    assetIndexId: data.assetIndex.id,
+    gameAssetsDir: linkLegacyAssets(assetIndex, data.assetIndex.id, instanceId),
+    loggingArg: await prepareLogging(data)
+  };
+}
+
+interface AssetIndex {
+  objects: Record<string, { hash: string; size: number }>;
+  /** 1.6 – 1.7.2: files under their real names in assets/virtual/<index>. */
+  virtual?: boolean;
+  /** Up to 1.5.2: files under their real names in the game folder's resources/. */
+  map_to_resources?: boolean;
+}
+
+const objectPath = (hash: string) => path.join(paths.assets, 'objects', hash.substring(0, 2), hash);
+
+/**
+ * Download missing assets. Reading and hashing thousands of files takes long,
+ * so once an index was fully verified later launches only compare file sizes.
+ */
+async function downloadAssets(index: { id: string; sha1: string }, assets: AssetIndex, progress: ProgressCallback): Promise<void> {
+  const marker = path.join(paths.assets, 'indexes', `${index.id}.verified`);
+  let verified = false;
+  try {
+    verified = fs.readFileSync(marker, 'utf8') === index.sha1;
+  } catch {
+    /* not verified yet */
+  }
+  // Several names often share one file.
+  const objects = [...new Map(Object.values(assets.objects).map((o) => [o.hash, o])).values()];
+  const sizeOk = (o: { hash: string; size: number }) => {
+    try {
+      return fs.statSync(objectPath(o.hash)).size === o.size;
+    } catch {
+      return false;
+    }
+  };
+  const todo = verified ? objects.filter((o) => !sizeOk(o)) : objects;
+  progress('assets', objects.length - todo.length, objects.length, 'Pobieram zasoby');
+  let done = objects.length - todo.length;
+  await mapLimit(todo, 16, async (o) => {
+    await downloadFile(`${RESOURCES_BASE}/${o.hash.substring(0, 2)}/${o.hash}`, objectPath(o.hash), o.hash);
+    if (++done % 16 === 0 || done === objects.length) progress('assets', done, objects.length);
+  });
+  if (!verified) writeFileAtomic(marker, index.sha1);
+}
+
+/** Old versions read assets by name, not by hash; without these copies they run silent. */
+function linkLegacyAssets(assets: AssetIndex, indexId: string, instanceId: string): string {
+  const dir = assets.map_to_resources
+    ? path.join(instanceGameDir(instanceId), 'resources')
+    : assets.virtual
+      ? path.join(paths.assets, 'virtual', indexId)
+      : null;
+  if (!dir) return paths.assets;
+  for (const [name, o] of Object.entries(assets.objects)) {
+    const dest = path.resolve(dir, name);
+    if (!dest.startsWith(path.resolve(dir) + path.sep)) continue;
+    if (fs.existsSync(dest) && fs.statSync(dest).size === o.size) continue;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(objectPath(o.hash), dest);
+  }
+  return dir;
+}
+
+/**
+ * Minecraft 1.7 – 1.18 ships a log4j that runs code hidden in chat messages
+ * (Log4Shell). Mojang's fix is a logging configuration passed by the launcher.
+ * Its console output is XML, so that part is swapped for the plain format used
+ * in the log file: the console and the crash analyzer read plain lines.
+ */
+async function prepareLogging(data: VersionData): Promise<string | undefined> {
+  const client = data.logging?.client;
+  if (!client || !/^client-1\.(7|12)\.xml$/.test(client.file.id)) return undefined;
+  const original = path.join(paths.assets, 'log_configs', client.file.id);
+  await downloadFile(client.file.url, original, client.file.sha1);
+  const xml = fs.readFileSync(original, 'utf8');
+  const layout = xml.match(/<PatternLayout pattern="[^"]*"\s*\/>/)?.[0];
+  if (!layout) return undefined;
+  const plain = path.join(paths.assets, 'log_configs', client.file.id.replace('.xml', '-plain.xml'));
+  // UTF-8, because older Java writes Polish letters in the Windows code page otherwise.
+  const console = layout.replace('<PatternLayout ', '<PatternLayout charset="UTF-8" ');
+  const content = xml.replace(/<(Legacy)?XMLLayout\s*\/>/, () => console);
+  if (!fs.existsSync(plain) || fs.readFileSync(plain, 'utf8') !== content) writeFileAtomic(plain, content);
+  return client.argument.replace('${path}', () => plain);
 }
 
 async function downloadLibrary(lib: Library, nativesDir: string): Promise<string[]> {
@@ -162,6 +241,8 @@ function mergeVersionData(parent: VersionData, child: VersionData): VersionData 
     arguments: mergeArgs(parent.arguments, child.arguments),
     mainClass: child.mainClass ?? parent.mainClass,
     assetIndex: child.assetIndex ?? parent.assetIndex,
+    // Forge has its own logging setup and says so with an empty object.
+    logging: child.logging ?? parent.logging,
     downloads: child.downloads ?? parent.downloads,
     assets: child.assets ?? parent.assets
   };

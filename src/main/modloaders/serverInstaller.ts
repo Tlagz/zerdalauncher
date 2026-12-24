@@ -15,8 +15,8 @@ export function runServerInstaller(
     const child = spawn(javaExe, ['-jar', installerPath, '--installServer', serverDir], {
       cwd: serverDir
     });
-    child.stdout?.on('data', (b) => log(b.toString()));
-    child.stderr?.on('data', (b) => log(b.toString()));
+    child.stdout?.setEncoding('utf8').on('data', log);
+    child.stderr?.setEncoding('utf8').on('data', log);
     child.on('error', reject);
     child.on('exit', (code) =>
       code === 0

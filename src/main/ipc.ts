@@ -14,7 +14,7 @@ import {
   duplicateInstance,
   copyGameSettings
 } from './minecraft/instances';
-import { fetchVersionManifest } from './minecraft/manifest';
+import { fetchVersionData, fetchVersionManifest } from './minecraft/manifest';
 import { prepareVersion } from './minecraft/downloader';
 import { resolveJava, listJreStatus, deleteJre, ensureMojangJre } from './minecraft/jre';
 import { launchGame } from './minecraft/launcher';
@@ -63,7 +63,8 @@ import {
   getModpackVersions,
   installModpackFile,
   importPackFile,
-  exportInstance
+  exportInstance,
+  onMissingPackFiles
 } from './mods/modpacks';
 import { microsoftLogin } from './auth/microsoft';
 import {
@@ -73,7 +74,7 @@ import {
   selectActive,
   activeAccountId,
   createOfflineAccount,
-  ensureFreshToken
+  accountForLaunch
 } from './auth/accounts';
 import {
   listSkins,
@@ -86,6 +87,7 @@ import {
 } from './auth/skins';
 import { paths, instanceDir, instanceGameDir } from './utils/paths';
 import { getDataLocation, resolveTarget, movableSize, moveData } from './utils/dataLocation';
+import { cleanUp, cleanupSize } from './utils/cleanup';
 import { readJson, writeJson } from './utils/store';
 import { fetchAsDataUrl } from './utils/http';
 import { detectJava } from './utils/java';
@@ -135,6 +137,8 @@ function emitToAll(channel: string, payload: unknown): void {
 // loader install) so a second "Graj" can't start the same instance twice.
 const games = new Map<string, ChildProcess>();
 const starting = new Set<string>();
+/** Instances whose pack is being updated right now. */
+const updating = new Set<string>();
 const emitRunning = () => emitToAll(IPC.mcRunning, [...games.keys()]);
 // Games the user stopped with "Zabij grę" — their exit isn't a crash.
 const killed = new Set<string>();
@@ -142,6 +146,12 @@ const killed = new Set<string>();
 let hiddenForGame = false;
 
 export const runningGameIds = (): string[] => [...games.keys()];
+
+/** Refuse to touch an instance's files while the game uses them. */
+function assertIdle(instanceId: string): void {
+  if (games.has(instanceId) || starting.has(instanceId)) throw new Error('Najpierw zamknij grę w tej instancji.');
+  if (updating.has(instanceId)) throw new Error('Ta instancja jest właśnie aktualizowana.');
+}
 
 /** Stop a running game on purpose (not reported as a crash). */
 export function killGame(instanceId: string): void {
@@ -157,8 +167,14 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle(IPC.instancesList, () => listInstances());
   ipcMain.handle(IPC.instancesCreate, (_e, opts) => createInstance(opts));
   ipcMain.handle(IPC.instancesUpdate, (_e, id, patch) => updateInstance(id, patch));
-  ipcMain.handle(IPC.instancesDelete, (_e, id) => deleteInstance(id));
-  ipcMain.handle(IPC.instancesDuplicate, (_e, id) => duplicateInstance(id));
+  ipcMain.handle(IPC.instancesDelete, (_e, id) => {
+    assertIdle(id);
+    return deleteInstance(id);
+  });
+  ipcMain.handle(IPC.instancesDuplicate, (_e, id) => {
+    assertIdle(id);
+    return duplicateInstance(id);
+  });
   ipcMain.handle(IPC.instancesCopySettings, (_e, fromId: string, toId: string, servers: boolean) => {
     // The game writes options.txt when it closes, which would undo the copy.
     if (games.has(toId)) throw new Error('Zamknij grę w tej instancji przed kopiowaniem ustawień.');
@@ -181,7 +197,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle(IPC.serversCreate, (_e, opts) => createServer(opts, srvProgress));
   ipcMain.handle(IPC.serversDelete, (_e, id: string) => deleteServer(id));
   ipcMain.handle(IPC.serversStart, (_e, id: string) => startServer(id));
-  ipcMain.handle(IPC.serversStop, (_e, id: string) => stopServer(id));
+  ipcMain.handle(IPC.serversStop, (_e, id: string) => void stopServer(id));
   ipcMain.handle(IPC.serversCommand, (_e, id: string, cmd: string) => sendCommand(id, cmd));
   ipcMain.handle(IPC.serversOpenFolder, (_e, id: string) => shell.openPath(serverDir(id)));
   ipcMain.handle(IPC.serversAddMods, (_e, id: string, paths: string[]) => addServerMods(id, paths));
@@ -196,8 +212,15 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
 
   // Worlds / backups
   ipcMain.handle(IPC.worldsList, (_e, id: string) => listWorlds(id));
-  ipcMain.handle(IPC.worldsBackup, (_e, id: string, name: string) => backupWorld(id, name));
-  ipcMain.handle(IPC.worldsDelete, (_e, id: string, name: string) => deleteWorld(id, name));
+  ipcMain.handle(IPC.worldsBackup, (_e, id: string, name: string) => {
+    // A world copied while the game writes to it could be damaged.
+    assertIdle(id);
+    return backupWorld(id, name);
+  });
+  ipcMain.handle(IPC.worldsDelete, (_e, id: string, name: string) => {
+    assertIdle(id);
+    return deleteWorld(id, name);
+  });
   ipcMain.handle(IPC.worldsOpenFolder, (_e, id: string) => shell.openPath(savesFolder(id)));
   ipcMain.handle(IPC.worldsRestore, async (_e, id: string) => {
     const win = getMainWindow() ?? undefined;
@@ -207,8 +230,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
       filters: [{ name: L('Kopia świata'), extensions: ['zip'] }]
     });
     if (res.canceled || !res.filePaths[0]) return null;
-    restoreWorld(id, res.filePaths[0]);
-    return listWorlds(id);
+    const names = await restoreWorld(id, res.filePaths[0]);
+    return { names, worlds: await listWorlds(id) };
   });
 
   // Screenshots
@@ -318,6 +341,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
   // Modpacks
   const packProgress = (current: number, total: number, message: string) =>
     emitToAll(IPC.packProgress, { current, total, message });
+  onMissingPackFiles((names) => emitToAll(IPC.packMissing, names));
 
   ipcMain.handle(IPC.modpacksSearch, (_e, provider, query: string, mc: string, offset: number, sort: string) =>
     searchModpacks(provider, query, mc, offset, sort)
@@ -524,7 +548,15 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle(IPC.mapOpen, (_e, target: MapTarget) => openMap(target));
   ipcMain.handle(IPC.packsList, (_e, fresh?: boolean) => packs.listPacks(!!fresh));
   ipcMain.handle(IPC.packsInstall, (_e, packId: string) => packs.installPack(packId, packProgress));
-  ipcMain.handle(IPC.packsUpdate, (_e, instanceId: string) => packs.updatePackInstance(instanceId, packProgress));
+  ipcMain.handle(IPC.packsUpdate, async (_e, instanceId: string) => {
+    assertIdle(instanceId);
+    updating.add(instanceId);
+    try {
+      await packs.updatePackInstance(instanceId, packProgress);
+    } finally {
+      updating.delete(instanceId);
+    }
+  });
   ipcMain.handle(IPC.packsStatus, () => packs.publisherStatus());
   ipcMain.handle(IPC.packsSetToken, (_e, token: string) => packs.setToken(token));
   ipcMain.handle(IPC.packsForgetToken, () => packs.forgetToken());
@@ -606,6 +638,11 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
     }
     return { target, bytes: movableSize(target) };
   });
+  ipcMain.handle(IPC.dataCleanupSize, () => cleanupSize());
+  ipcMain.handle(IPC.dataCleanup, () => {
+    if (starting.size || updating.size) throw new Error('Poczekaj, aż gra się uruchomi.');
+    return cleanUp();
+  });
   ipcMain.handle(IPC.dataMove, async (_e, target: string) => {
     if (games.size || starting.size) throw new Error('Zamknij grę przed przeniesieniem danych.');
     if (runningServerIds().length) throw new Error('Zatrzymaj serwery przed przeniesieniem danych.');
@@ -620,11 +657,11 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
     const instance = getInstance(instanceId);
     if (!instance) throw new Error('Brak instancji.');
     if (games.has(instanceId) || starting.has(instanceId)) throw new Error('Ta instancja już działa.');
+    assertIdle(instanceId);
     const activeId = activeAccountId();
     const accounts = listAccounts();
-    let acc = accounts.find((a) => a.id === activeId) ?? accounts[0];
-    if (!acc) throw new Error('Brak konta — zaloguj się.');
-    acc = await ensureFreshToken(acc);
+    const chosen = accounts.find((a) => a.id === activeId) ?? accounts[0];
+    if (!chosen) throw new Error('Brak konta — zaloguj się.');
 
     const status = (s: LaunchStatus['state'], message?: string) =>
       emitToAll(IPC.mcLaunchStatus, { instanceId, state: s, message } satisfies LaunchStatus);
@@ -639,11 +676,14 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
 
     starting.add(instanceId);
     try {
+      status('preparing', 'Loguję konto');
+      const { account: acc, offline } = await accountForLaunch(chosen);
+      if (offline) trayNotice('Gra bez internetu', 'Serwery logowania nie odpowiadają. Zagrasz w swoich światach, ale nie na serwerach.');
       status('preparing', 'Sprawdzam pliki');
       // Resolve the version id to actually launch. For modded instances this
       // installs the loader; if loaderVersion is missing we self-heal by
       // resolving the latest available — never silently fall back to vanilla.
-      const resolvedId = await resolveLaunchVersion(instance, status);
+      const resolvedId = await resolveLaunchVersion(instance, status, progress);
 
       status('downloading', 'Pobieram pliki gry');
       const prepared = await prepareVersion(resolvedId, instance.id, progress);
@@ -748,7 +788,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null): void {
  */
 async function resolveLaunchVersion(
   instance: Instance,
-  status: (s: LaunchStatus['state'], message?: string) => void
+  status: (s: LaunchStatus['state'], message?: string) => void,
+  progress: (phase: string, current: number, total: number, msg?: string) => void
 ): Promise<string> {
   if (instance.loader === 'vanilla') return instance.mcVersion;
 
@@ -766,7 +807,13 @@ async function resolveLaunchVersion(
   }
 
   if (instance.loader === 'fabric') return installFabric(instance.mcVersion, loaderVersion);
-  if (instance.loader === 'forge') return installForge(instance.mcVersion, loaderVersion);
-  if (instance.loader === 'neoforge') return installNeoForge(loaderVersion);
+  // Forge installers are Java programs; use the same Java the game gets (downloaded if there's none).
+  const findJava = async () => {
+    const java = await resolveJava(instance, await fetchVersionData(instance.mcVersion), getSettings(), progress);
+    status('preparing', `Instaluję ${instance.loader} ${loaderVersion}…`);
+    return java;
+  };
+  if (instance.loader === 'forge') return installForge(instance.mcVersion, loaderVersion, findJava);
+  if (instance.loader === 'neoforge') return installNeoForge(loaderVersion, findJava);
   return instance.mcVersion;
 }

@@ -209,6 +209,27 @@ export async function getFilesByIds(fileIds: number[]): Promise<ModFile[]> {
   return data.data.map(toModFile);
 }
 
+export interface CfProject {
+  name: string;
+  /** Game subfolder its files belong in. */
+  folder: 'mods' | 'resourcepacks' | 'shaderpacks';
+}
+
+/** Names and kinds of many projects at once, by id. */
+export async function getProjects(modIds: number[]): Promise<Map<string, CfProject>> {
+  if (modIds.length === 0) return new Map();
+  const { data } = await postJson<{ data: Array<CfMod & { classId?: number }> }>(`${API}/mods`, { modIds }, headers());
+  return new Map(
+    data.map((m) => [
+      String(m.id),
+      {
+        name: m.name,
+        folder: m.classId === CLASS_BY_TYPE.resourcepack ? 'resourcepacks' : m.classId === CLASS_BY_TYPE.shader ? 'shaderpacks' : 'mods'
+      }
+    ])
+  );
+}
+
 /** Project icon URL by mod id (used to enrich the installed list). */
 export async function getProjectIcon(projectId: string): Promise<string | null> {
   const data = await getJson<{ data: CfMod }>(`${API}/mods/${projectId}`, headers());

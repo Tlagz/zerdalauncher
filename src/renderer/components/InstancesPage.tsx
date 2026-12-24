@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Plus, Boxes, Import, Loader2, Star, ChevronDown, Folder } from 'lucide-react';
-import { useStore } from '../store';
+import { usePick, useStore } from '../store';
 import { CreateInstanceModal } from './CreateInstanceModal';
 import { ModpackBrowserModal } from './ModpackBrowserModal';
 import { InstanceCard } from './InstanceCard';
@@ -33,7 +33,7 @@ function persist(key: string, value: unknown): void {
 const UNGROUPED = '';
 
 export function InstancesPage() {
-  const { instances, refreshInstances } = useStore();
+  const { instances, refreshInstances } = usePick('instances', 'refreshInstances');
   const selectedId = useStore((s) => s.selectedInstanceId);
   const pendingAction = useStore((s) => s.pendingAction);
   const totalPlaytime = formatPlaytime(instances.reduce((s, i) => s + (i.playtimeMs ?? 0), 0));

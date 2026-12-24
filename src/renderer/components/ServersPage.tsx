@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Play, Square, Loader2, Terminal, SlidersHorizontal, FolderOpen, Trash2, Download, Plus, MapPinned } from 'lucide-react';
 import { WorldMapModal } from './WorldMapModal';
-import { useStore } from '../store';
+import { usePick, useStore } from '../store';
 import { LoaderIcon } from './InstanceIcon';
 import { plural } from '../format';
 import { CreateServerModal } from './CreateServerModal';
@@ -19,12 +19,13 @@ function ServerCard({
   onConsole: () => void;
   onProps: () => void;
 }) {
-  const { refreshServers } = useStore();
+  const { refreshServers } = usePick('refreshServers');
   const status = useStore((s) => s.serverStatus[server.id]);
   const [dragOver, setDragOver] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const state = status?.state ?? 'stopped';
-  const running = state === 'running' || state === 'starting';
+  const stopping = state === 'stopping';
+  const running = state === 'running' || state === 'starting' || stopping;
 
   const supportsMods = server.loader !== 'vanilla';
 
@@ -44,7 +45,11 @@ function ServerCard({
       confirmLabel: 'Usuń serwer'
     });
     if (!ok) return;
-    await window.api.servers.delete(server.id);
+    try {
+      await window.api.servers.delete(server.id);
+    } catch (e) {
+      alertDialog({ message: (e as Error).message, tone: 'error' });
+    }
     await refreshServers();
   };
 
@@ -59,7 +64,12 @@ function ServerCard({
       showToast('Mody dodasz tylko na serwerze Fabric / Forge / NeoForge (Vanilla ich nie wczyta).', 'info');
       return;
     }
-    await window.api.servers.addMods(server.id, jars);
+    try {
+      await window.api.servers.addMods(server.id, jars);
+    } catch (err) {
+      alertDialog({ message: (err as Error).message, tone: 'error' });
+      return;
+    }
     showToast(`Dodano ${jars.length} mod(ów) do serwera „${server.name}".`, 'success');
   };
 
@@ -93,8 +103,12 @@ function ServerCard({
         <span className="tag">{server.ramMb} MB</span>
       </div>
       <div className="card-actions">
-        <button className={running ? 'danger' : 'primary'} onClick={toggle}>
-          {state === 'starting' ? (
+        <button className={running ? 'danger' : 'primary'} onClick={toggle} disabled={stopping}>
+          {stopping ? (
+            <>
+              <Loader2 size={16} className="spin" /> Zatrzymuję…
+            </>
+          ) : state === 'starting' ? (
             <>
               <Loader2 size={16} className="spin" /> Startuje…
             </>
@@ -134,7 +148,7 @@ function ServerCard({
 }
 
 export function ServersPage() {
-  const { servers } = useStore();
+  const { servers } = usePick('servers');
   const [showCreate, setShowCreate] = useState(false);
   const [consoleFor, setConsoleFor] = useState<ServerInstance | null>(null);
   const [propsFor, setPropsFor] = useState<ServerInstance | null>(null);

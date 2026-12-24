@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Clock, CalendarDays, Earth, Globe, Palette, MousePointer2, ArrowRight, SlidersHorizontal } from 'lucide-react';
 import { LaunchButton } from './LaunchButton';
-import { useStore } from '../store';
+import { usePick, useStore } from '../store';
 import { useLaunch } from '../hooks/useLaunch';
 import { InstanceIcon } from './InstanceIcon';
 import { SkinView } from './SkinView';
@@ -24,7 +24,7 @@ function RecentInstanceRow({ instance }: { instance: Instance }) {
   const [worlds, setWorlds] = useState<WorldInfo[]>([]);
 
   useEffect(() => {
-    window.api.worlds.list(instance.id).then(setWorlds);
+    window.api.worlds.list(instance.id).then(setWorlds, () => setWorlds([]));
   }, [instance.id]);
 
   const play = async (world?: string) => {
@@ -104,7 +104,7 @@ function RecentInstanceRow({ instance }: { instance: Instance }) {
 }
 
 export function HomePage() {
-  const { instances, accounts, activeAccountId, setPage } = useStore();
+  const { instances, accounts, activeAccountId, setPage } = usePick('instances', 'accounts', 'activeAccountId', 'setPage');
   const active = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
   const home = resolveHome(useStore((s) => s.settings?.home));
   const [showSkins, setShowSkins] = useState(false);

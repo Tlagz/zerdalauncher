@@ -5,7 +5,7 @@ import fetch from 'node-fetch';
 import { safeStorage } from 'electron';
 import { paths, instanceDir } from './utils/paths';
 import { readJson, writeJson } from './utils/store';
-import { downloadFile } from './utils/http';
+import { downloadFile, HttpError } from './utils/http';
 import { getInstance, updateInstance } from './minecraft/instances';
 import { listAccounts, activeAccountId } from './auth/accounts';
 import { exportInstance, installZerdaTracked, updateFromZerda, type PackProgress } from './mods/modpacks';
@@ -72,7 +72,7 @@ async function gh<T>(url: string, init: { method?: string; body?: unknown; raw?:
     } catch {
       /* not JSON */
     }
-    throw new Error(`GitHub: ${msg} (HTTP ${res.status})`);
+    throw new HttpError(`GitHub: ${msg} (HTTP ${res.status})`, res.status);
   }
   return (text ? JSON.parse(text) : undefined) as T;
 }
@@ -106,27 +106,49 @@ export function forgetToken(): void {
   fs.rmSync(TOKEN_FILE(), { force: true });
 }
 
+/** For lookups where "doesn't exist" is a normal answer. */
+function ignore404(e: unknown): null {
+  if (e instanceof HttpError && e.status === 404) return null;
+  throw e;
+}
+
 // ---------- catalog ----------
 
 let cache: { at: number; catalog: Catalog } | null = null;
+/** The game must not wait long for the pack version check. */
+const API_TIMEOUT = 10_000;
 
 /** packs.json from the repo (API first — not CDN-cached, so new versions show at once). */
-async function loadCatalog(fresh = false): Promise<{ catalog: Catalog; sha?: string }> {
+async function loadCatalog(fresh = false): Promise<{ catalog: Catalog; sha?: string; stale?: boolean }> {
   if (!fresh && cache && Date.now() - cache.at < 60_000) return { catalog: cache.catalog };
   const token = isOwner() ? readToken() : null;
-  const res = await fetch(`${API}/contents/packs.json`, { headers: token ? { ...UA, Authorization: `Bearer ${token}` } : UA });
+  const res = await fetch(`${API}/contents/packs.json`, {
+    headers: token ? { ...UA, Authorization: `Bearer ${token}` } : UA,
+    timeout: API_TIMEOUT
+  });
   let catalog: Catalog = { version: 1, packs: [] };
   let sha: string | undefined;
+  let stale = false;
   if (res.ok) {
     const body = (await res.json()) as { content: string; sha: string };
     catalog = JSON.parse(Buffer.from(body.content, 'base64').toString('utf8'));
     sha = body.sha;
   } else if (res.status !== 404) {
     // Rate-limited API: fall back to the raw file (may lag a few minutes).
-    const raw = await fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/packs.json`, { headers: UA });
-    if (raw.ok) catalog = (await raw.json()) as Catalog;
+    const raw = await fetch(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/packs.json`, { headers: UA, timeout: API_TIMEOUT });
+    // Never remember "no packs" just because GitHub didn't answer.
+    if (!raw.ok) throw new Error('GitHub chwilowo nie odpowiada. Spróbuj ponownie za kilka minut.');
+    catalog = (await raw.json()) as Catalog;
+    stale = true;
   }
   cache = { at: Date.now(), catalog };
+  return { catalog, sha, stale };
+}
+
+/** The list for editing: a copy that may be minutes old would undo newer changes when saved. */
+async function catalogForEdit(): Promise<{ catalog: Catalog; sha?: string }> {
+  const { catalog, sha, stale } = await loadCatalog(true);
+  if (stale) throw new Error('GitHub chwilowo nie odpowiada. Spróbuj ponownie za kilka minut.');
   return { catalog, sha };
 }
 
@@ -181,6 +203,7 @@ export async function installPack(packId: string, progress: PackProgress): Promi
   if (!pack || !v) throw new Error('Nie znaleziono paczki.');
   const file = await downloadVersion(v, progress);
   const { instanceId, files } = await installZerdaTracked(file, pack.name, progress);
+  fs.rmSync(file, { force: true });
   writeJson(PACK_FILE(instanceId), { id: pack.id, version: v.version, files, server: pack.server });
   // The pack's server and RAM become the instance's defaults.
   updateInstance(instanceId, {
@@ -205,6 +228,7 @@ export async function updatePackInstance(instanceId: string, progress: PackProgr
   const file = await downloadVersion(v, progress);
   const prevInfo = readJson<{ files?: string[]; server?: string }>(PACK_FILE(instanceId), {});
   const res = await updateFromZerda(instanceId, file, prevInfo.files ?? [], progress);
+  fs.rmSync(file, { force: true });
   writeJson(PACK_FILE(instanceId), { id: pack.id, version: v.version, files: res.files, server: pack.server });
   // Follow a changed server address — unless the player set their own.
   const ownServer = inst.serverAddress && inst.serverAddress !== prevInfo.server;
@@ -232,8 +256,7 @@ function slug(name: string): string {
 }
 
 async function ensureRepo(): Promise<void> {
-  const res = await fetch(API, { headers: UA });
-  if (res.ok) return;
+  if (await gh(API).catch(ignore404)) return;
   await gh('https://api.github.com/user/repos', {
     method: 'POST',
     body: { name: REPO, description: 'Paczki na serwer Sztulagz dla ZerdaLaunchera', private: false, auto_init: true }
@@ -246,16 +269,21 @@ async function putImage(packId: string, kind: 'icon' | 'banner', dataUrl: string
   if (!m) throw new Error('Obraz musi być w formacie PNG, JPG lub WebP.');
   const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
   const file = `${kind === 'icon' ? 'icons' : 'banners'}/${packId}.${ext}`;
-  const existing = await gh<{ sha: string }>(`${API}/contents/${file}`).catch(() => null);
+  const existing = await gh<{ sha: string }>(`${API}/contents/${file}`).catch(ignore404);
   await gh(`${API}/contents/${file}`, { method: 'PUT', body: { message, content: m[2], ...(existing ? { sha: existing.sha } : {}) } });
   return `https://raw.githubusercontent.com/${OWNER}/${REPO}/main/${file}?v=${Date.now()}`;
+}
+
+async function deleteRelease(id: number, tag: string): Promise<void> {
+  await gh(`${API}/releases/${id}`, { method: 'DELETE' }).catch(() => undefined);
+  await gh(`${API}/git/refs/tags/${encodeURIComponent(tag)}`, { method: 'DELETE' }).catch(() => undefined);
 }
 
 /** Create a pack, release a new version of one, or just edit its card (no instanceId). */
 export async function publishPack(req: PublishRequest, progress: PackProgress): Promise<CatalogPack> {
   if (!isOwner()) throw new Error('Publikować może tylko konto _Tlagz_.');
   await ensureRepo();
-  const { catalog, sha } = await loadCatalog(true);
+  const { catalog, sha } = await catalogForEdit();
   let pack = req.packId ? catalog.packs.find((p) => p.id === req.packId) : undefined;
   if (req.packId && !pack) throw new Error('Nie znaleziono paczki.');
   const isNew = !pack;
@@ -268,6 +296,8 @@ export async function publishPack(req: PublishRequest, progress: PackProgress): 
   pack.description = req.description.trim().slice(0, 2000);
   if (req.look) Object.assign(pack, cleanLook(req.look));
 
+  let published: { instanceId: string; version: string } | undefined;
+  let undoRelease: (() => Promise<void>) | undefined;
   if (req.instanceId) {
     const inst = getInstance(req.instanceId);
     if (!inst) throw new Error('Brak instancji.');
@@ -290,16 +320,27 @@ export async function publishPack(req: PublishRequest, progress: PackProgress): 
 
     progress(1, 4, `Wysyłam paczkę (${(data.length / 1048576).toFixed(1)} MB)…`);
     const tag = `${pack.id}-v${version}`;
+    // Left behind by an earlier attempt that failed; this version isn't on the list, so nobody uses it.
+    const leftover = await gh<{ id: number }>(`${API}/releases/tags/${encodeURIComponent(tag)}`).catch(ignore404);
+    if (leftover) await deleteRelease(leftover.id, tag);
     const release = await gh<{ id: number }>(`${API}/releases`, {
       method: 'POST',
       body: { tag_name: tag, name: `${pack.name} ${version}`, body: req.changelog ?? '' }
     });
+    undoRelease = () => deleteRelease(release.id, tag);
     const assetName = `${pack.id}-${version}.zerda`;
-    const asset = await gh<{ browser_download_url: string }>(
-      `https://uploads.github.com/repos/${OWNER}/${REPO}/releases/${release.id}/assets?name=${encodeURIComponent(assetName)}`,
-      { method: 'POST', raw: data }
-    );
-    fs.rmSync(out, { force: true });
+    let asset: { browser_download_url: string };
+    try {
+      asset = await gh<{ browser_download_url: string }>(
+        `https://uploads.github.com/repos/${OWNER}/${REPO}/releases/${release.id}/assets?name=${encodeURIComponent(assetName)}`,
+        { method: 'POST', raw: data }
+      );
+    } catch (e) {
+      await undoRelease();
+      throw e;
+    } finally {
+      fs.rmSync(out, { force: true });
+    }
 
     pack.mcVersion = inst.mcVersion;
     pack.loader = inst.loader;
@@ -314,22 +355,36 @@ export async function publishPack(req: PublishRequest, progress: PackProgress): 
       mods: listInstalledContent(inst.id, 'mod').filter((m) => m.enabled).length,
       ...(req.required ? { required: true } : {})
     });
-    // The publishing instance now counts as this version (so it isn't offered its own update).
-    writeJson(PACK_FILE(inst.id), { id: pack.id, version, files: readJson<{ files?: string[] }>(PACK_FILE(inst.id), {}).files ?? [] });
-    updateInstance(inst.id, { pack: { id: pack.id, version } });
+    published = { instanceId: inst.id, version };
   }
 
-  progress(2, 4, 'Aktualizuję wygląd…');
-  if (req.icon) pack.icon = await putImage(pack.id, 'icon', req.icon, `Ikona: ${pack.name}`);
-  if (req.banner) pack.banner = await putImage(pack.id, 'banner', req.banner, `Baner: ${pack.name}`);
-  else if (req.banner === null) delete pack.banner;
-  pack.updated = new Date().toISOString();
-  progress(3, 4, 'Zapisuję listę paczek…');
-  await saveCatalog(
-    catalog,
-    sha,
-    isNew ? `Nowa paczka: ${pack.name}` : req.instanceId ? `${pack.name} ${pack.versions[0].version}` : `Edycja: ${pack.name}`
-  );
+  try {
+    progress(2, 4, 'Aktualizuję wygląd…');
+    if (req.icon) pack.icon = await putImage(pack.id, 'icon', req.icon, `Ikona: ${pack.name}`);
+    if (req.banner) pack.banner = await putImage(pack.id, 'banner', req.banner, `Baner: ${pack.name}`);
+    else if (req.banner === null) delete pack.banner;
+    pack.updated = new Date().toISOString();
+    progress(3, 4, 'Zapisuję listę paczek…');
+    await saveCatalog(
+      catalog,
+      sha,
+      isNew ? `Nowa paczka: ${pack.name}` : req.instanceId ? `${pack.name} ${pack.versions[0].version}` : `Edycja: ${pack.name}`
+    );
+  } catch (e) {
+    cache = null;
+    // If the new version didn't make it to the list, remove its files. When GitHub saved
+    // the list but the answer got lost, players already see it — then they must stay.
+    const now = await catalogForEdit().catch(() => null);
+    const listed = now?.catalog.packs.find((p) => p.id === pack.id)?.versions.some((v) => v.version === req.version?.trim());
+    if (now && !listed) await undoRelease?.();
+    throw e;
+  }
+  if (published) {
+    // The publishing instance now counts as this version (so it isn't offered its own update).
+    const files = readJson<{ files?: string[] }>(PACK_FILE(published.instanceId), {}).files ?? [];
+    writeJson(PACK_FILE(published.instanceId), { id: pack.id, version: published.version, files, server: pack.server });
+    updateInstance(published.instanceId, { pack: { id: pack.id, version: published.version } });
+  }
   progress(4, 4, 'Gotowe.');
   return pack;
 }
@@ -337,14 +392,13 @@ export async function publishPack(req: PublishRequest, progress: PackProgress): 
 /** Remove a pack from the list and delete its releases. */
 export async function deletePack(packId: string): Promise<void> {
   if (!isOwner()) throw new Error('Publikować może tylko konto _Tlagz_.');
-  const { catalog, sha } = await loadCatalog(true);
+  const { catalog, sha } = await catalogForEdit();
   const pack = catalog.packs.find((p) => p.id === packId);
   if (!pack) return;
   catalog.packs = catalog.packs.filter((p) => p.id !== packId);
   await saveCatalog(catalog, sha, `Usunięto paczkę: ${pack.name}`);
   const releases = await gh<Array<{ id: number; tag_name: string }>>(`${API}/releases?per_page=100`).catch(() => []);
   for (const r of releases.filter((r) => r.tag_name.startsWith(`${packId}-v`))) {
-    await gh(`${API}/releases/${r.id}`, { method: 'DELETE' }).catch(() => undefined);
-    await gh(`${API}/git/refs/tags/${encodeURIComponent(r.tag_name)}`, { method: 'DELETE' }).catch(() => undefined);
+    await deleteRelease(r.id, r.tag_name);
   }
 }

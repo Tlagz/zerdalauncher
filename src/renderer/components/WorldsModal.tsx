@@ -52,7 +52,12 @@ export function WorldsModal({ instance, onClose }: { instance: Instance; onClose
       confirmLabel: 'Usuń świat'
     });
     if (!ok) return;
-    await window.api.worlds.delete(instance.id, w.name);
+    setError(null);
+    try {
+      await window.api.worlds.delete(instance.id, w.name);
+    } catch (e) {
+      setError((e as Error).message);
+    }
     load();
   };
   const restore = async () => {
@@ -61,8 +66,8 @@ export function WorldsModal({ instance, onClose }: { instance: Instance; onClose
     try {
       const res = await window.api.worlds.restore(instance.id);
       if (res) {
-        setWorlds(res);
-        setMsg('✓ Świat przywrócony z kopii.');
+        setWorlds(res.worlds);
+        setMsg(`✓ Przywrócono świat: ${res.names.join(', ')}`);
       }
     } catch (e) {
       setError((e as Error).message);
