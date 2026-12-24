@@ -4,6 +4,7 @@ import { Mail, Globe, Puzzle, Loader2, LogIn, ChevronDown } from 'lucide-react';
 import { useStore } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
+import { closeTopModal, closeWithTransition } from '../ui/viewTransition';
 import { alertDialog, showToast } from '../ui/feedback';
 import { plural } from '../format';
 import type { Invite, InvitePreview } from '../../shared/types';
@@ -38,7 +39,7 @@ export function InviteModal({ invite, onClose }: { invite: Invite; onClose: () =
       const id = await window.api.invites.accept(invite, target === NEW ? null : target);
       await useStore.getState().refreshInstances();
       setBusy('Uruchamiam grę…');
-      onClose();
+      closeTopModal(onClose);
       showToast(`Dołączam do ${invite.name}…`, 'info');
       await window.api.mc.launch(id, { server: invite.address });
       await useStore.getState().refreshInstances();
@@ -113,7 +114,7 @@ export function InviteModal({ invite, onClose }: { invite: Invite; onClose: () =
 
         <div className="crash-footer">
           <span className="crash-footer-gap text-dim">{busy}</span>
-          <button className="ghost" onClick={onClose} disabled={!!busy}>
+          <button className="ghost" onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={!!busy}>
             Nie teraz
           </button>
           <button className="primary" onClick={join} disabled={!!busy}>

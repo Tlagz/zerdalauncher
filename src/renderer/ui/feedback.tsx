@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { createPortal } from 'react-dom';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { transition } from './viewTransition';
 import { Info, CircleCheck, TriangleAlert, Trash2, type LucideIcon } from 'lucide-react';
 import { useBackdropClose } from '../hooks/useBackdropClose';
@@ -155,6 +155,23 @@ function DialogView({
   );
 }
 
+function ToastView({ toast, onClose }: { toast: ToastItem; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const Icon = TONE_ICON[toast.tone];
+
+  // The exit animation folds the toast's own height away, so the others glide instead of jumping.
+  useLayoutEffect(() => {
+    if (toast.leaving) ref.current?.style.setProperty('--h', `${ref.current.offsetHeight}px`);
+  }, [toast.leaving]);
+
+  return (
+    <div ref={ref} className={`toast tone-${toast.tone} ${toast.leaving ? 'leaving' : ''}`} role="status" onClick={onClose}>
+      <Icon size={18} className="toast-ic" />
+      <span className="toast-msg">{toast.message}</span>
+    </div>
+  );
+}
+
 /** Mounted once at the app root; renders the active dialog + toast stack. */
 export function FeedbackHost() {
   const top = useFeedback((s) => s.queue[0]);
@@ -188,20 +205,9 @@ export function FeedbackHost() {
       {top && <DialogView key={top.id} item={top} onRespond={respond} onDismiss={() => resolveTop(false)} />}
       {toasts.length > 0 && (
         <div className="toast-stack">
-          {toasts.map((t) => {
-            const ToastIcon = TONE_ICON[t.tone];
-            return (
-              <div
-                key={t.id}
-                className={`toast tone-${t.tone} ${t.leaving ? 'leaving' : ''}`}
-                role="status"
-                onClick={() => removeToast(t.id)}
-              >
-                <ToastIcon size={18} className="toast-ic" />
-                <span className="toast-msg">{t.message}</span>
-              </div>
-            );
-          })}
+          {toasts.map((t) => (
+            <ToastView key={t.id} toast={t} onClose={() => removeToast(t.id)} />
+          ))}
         </div>
       )}
     </>,

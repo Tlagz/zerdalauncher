@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePick } from '../store';
+import { useBackdropClose } from '../hooks/useBackdropClose';
+import { closeTopModal, closeWithTransition } from '../ui/viewTransition';
 import { LoaderIcon } from './InstanceIcon';
 import type { LoaderVersionInfo, ModLoader } from '../../shared/types';
 
@@ -77,7 +79,7 @@ export function CreateInstanceModal({ onClose, initialVersion }: Props) {
       });
       if (settingsFrom) await window.api.instances.copySettings(settingsFrom, created.id, withServers);
       await refreshInstances();
-      onClose();
+      closeTopModal(onClose);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -85,8 +87,10 @@ export function CreateInstanceModal({ onClose, initialVersion }: Props) {
     }
   };
 
+  const backdrop = useBackdropClose(() => !busy && onClose());
+
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" {...backdrop}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <h3>Nowa instancja</h3>
 
@@ -218,7 +222,7 @@ export function CreateInstanceModal({ onClose, initialVersion }: Props) {
         )}
 
         <div className="form-actions">
-          <button onClick={onClose} disabled={busy}>
+          <button data-close onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={busy}>
             Anuluj
           </button>
           <button className="primary" onClick={handleCreate} disabled={busy || !mcVersion}>

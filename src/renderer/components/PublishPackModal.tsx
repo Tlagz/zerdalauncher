@@ -4,6 +4,7 @@ import { Upload, Loader2, ImageUp, Check, Trash2, TriangleAlert, Image as ImageI
 import { useStore } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
+import { closeTopModal, closeWithTransition } from '../ui/viewTransition';
 import { Toggle } from '../ui/Toggle';
 import { alertDialog, showToast } from '../ui/feedback';
 import { InstanceIcon } from './InstanceIcon';
@@ -118,7 +119,7 @@ export function PublishPackModal({
         'success'
       );
       onDone();
-      onClose();
+      closeTopModal(onClose);
     } catch (e) {
       setBusy(null);
       alertDialog({ title: 'Publikowanie nie powiodło się', message: (e as Error).message, tone: 'error' });
@@ -307,7 +308,7 @@ export function PublishPackModal({
         </div>
         <div className="crash-footer">
           <span className="crash-footer-gap text-dim">{busy}</span>
-          <button className="ghost" onClick={onClose} disabled={!!busy}>
+          <button className="ghost" onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={!!busy}>
             Anuluj
           </button>
           <button className="primary" onClick={submit} disabled={!!busy || !valid}>

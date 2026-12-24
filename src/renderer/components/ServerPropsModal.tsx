@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
+import { closeWithTransition } from '../ui/viewTransition';
 import { alertDialog } from '../ui/feedback';
 import { useStore } from '../store';
 import type { ServerInstance } from '../../shared/types';
@@ -89,7 +90,7 @@ export function ServerPropsModal({ server, onClose }: { server: ServerInstance; 
         </div>
 
         <div className="form-actions">
-          <button onClick={onClose} disabled={busy}>
+          <button onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={busy}>
             Zamknij
           </button>
           <button className="primary" onClick={save} disabled={busy}>

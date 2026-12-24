@@ -35,6 +35,7 @@ import { ModDetailsModal } from './ModDetailsModal';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { confirmDialog, showToast } from '../ui/feedback';
 import { ModalHeader } from '../ui/ModalHeader';
+import { FlipList } from '../ui/FlipList';
 import { SearchField } from '../ui/SearchField';
 import { useIndicator } from '../ui/useIndicator';
 import { formatDownloads, formatSize } from '../format';
@@ -475,15 +476,17 @@ export function ContentManagerModal({
                 </button>
               )}
             </div>
-            <div className="mod-list">
+            <FlipList className="mod-list">
               {installed.length === 0 && <div className="mod-empty">Nic nie zainstalowano.</div>}
               {installed.length > 0 && visibleInstalled.length === 0 && (
                 <div className="mod-empty">Brak wyników dla „{installedQuery}".</div>
               )}
               {visibleInstalled.map((m) => {
                 const upd = updateByFile.get(m.fileName);
+                // Switching a mod off renames its file; it's still the same row.
+                const rowId = m.fileName.replace(/\.disabled$/, '');
                 return (
-                  <div className={`mod-row ${m.enabled ? '' : 'is-disabled'}`} key={m.fileName}>
+                  <div className={`mod-row ${m.enabled ? '' : 'is-disabled'}`} key={rowId} data-flip={rowId}>
                     <div className="mod-icon-wrap" title={m.enabled ? 'Włączony' : 'Wyłączony'}>
                       {m.iconUrl ? (
                         <img className="mod-icon" src={m.iconUrl} alt="" loading="lazy" />
@@ -535,7 +538,7 @@ export function ContentManagerModal({
                   </div>
                 );
               })}
-            </div>
+            </FlipList>
           </div>
         )}
       </div>

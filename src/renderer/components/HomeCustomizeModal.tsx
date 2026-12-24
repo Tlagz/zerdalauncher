@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
+import { FlipList } from '../ui/FlipList';
 import { ModalHeader } from '../ui/ModalHeader';
 import { Segmented } from '../ui/Segmented';
 import { closeWithTransition } from '../ui/viewTransition';
@@ -91,7 +92,7 @@ export function HomeCustomizeModal({ onClose }: { onClose: () => void }) {
           onClose={onClose}
         />
 
-        <div className="home-customize-cols">
+        <FlipList className="home-customize-cols">
           {COLUMNS.map(({ id: col, label, hint }) => {
             const list = home[col];
             const other: Column = col === 'main' ? 'side' : 'main';
@@ -121,6 +122,7 @@ export function HomeCustomizeModal({ onClose }: { onClose: () => void }) {
                     return (
                       <div
                         key={id}
+                        data-flip={id}
                         className={[
                           'home-customize-row',
                           visible ? '' : 'off',
@@ -197,7 +199,7 @@ export function HomeCustomizeModal({ onClose }: { onClose: () => void }) {
               </div>
             );
           })}
-        </div>
+        </FlipList>
 
         <div className="custom-field home-customize-recent">
           <label>Ostatnio grane — ile instancji</label>

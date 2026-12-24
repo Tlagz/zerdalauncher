@@ -31,8 +31,16 @@ export function SkinView({ account, width = 220, height = 320 }: { account: Acco
       setLoaded(true);
     });
 
+    // No 60 fps rendering behind another window (usually the game).
+    const pause = () => viewerRef.current && (viewerRef.current.renderPaused = true);
+    const resume = () => viewerRef.current && (viewerRef.current.renderPaused = false);
+    window.addEventListener('blur', pause);
+    window.addEventListener('focus', resume);
+
     return () => {
       disposed = true;
+      window.removeEventListener('blur', pause);
+      window.removeEventListener('focus', resume);
       viewerRef.current?.dispose();
       viewerRef.current = null;
     };

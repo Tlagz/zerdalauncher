@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Package, Boxes, Loader2, Earth } from 'lucide-react';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
+import { closeTopModal, closeWithTransition } from '../ui/viewTransition';
 import { Segmented } from '../ui/Segmented';
 import { Toggle } from '../ui/Toggle';
 import { alertDialog, showToast } from '../ui/feedback';
@@ -44,7 +45,7 @@ export function ExportModal({ instance, onClose }: { instance: Instance; onClose
       const dest = await window.api.modpacks.export(instance.id, opts);
       if (dest) {
         showToast(`Wyeksportowano paczkę:\n${dest}`, 'success');
-        onClose();
+        closeTopModal(onClose);
       }
     } catch (e) {
       alertDialog({ title: 'Eksport nie powiódł się', message: (e as Error).message, tone: 'error' });
@@ -111,7 +112,7 @@ export function ExportModal({ instance, onClose }: { instance: Instance; onClose
 
         <div className="crash-footer">
           <span className="crash-footer-gap text-dim">{busy}</span>
-          <button className="ghost" onClick={onClose} disabled={!!busy}>
+          <button className="ghost" onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={!!busy}>
             Anuluj
           </button>
           <button className="primary" onClick={run} disabled={!!busy}>

@@ -1,5 +1,6 @@
 import { Loader2, CircleCheck, CircleAlert, Square, MemoryStick, Cpu } from 'lucide-react';
 import { usePick } from '../store';
+import { useLinger } from '../hooks/useLinger';
 import { confirmDialog } from '../ui/feedback';
 import type { GameStats } from '../../shared/types';
 
@@ -37,27 +38,34 @@ function GameMeter({ stats }: { stats: GameStats & { ramHistory: number[] } }) {
 }
 
 export function StatusBar() {
-  const { launchProgress, launchStatus, runningGames, instances, gameStats } = usePick('launchProgress', 'launchStatus', 'runningGames', 'instances', 'gameStats');
+  const { launchProgress, launchStatus: status, runningGames, instances, gameStats } = usePick('launchProgress', 'launchStatus', 'runningGames', 'instances', 'gameStats');
 
-  if (!launchStatus || launchStatus.state === 'stopped') return null;
+  const [launchStatus, leaving] = useLinger(status && status.state !== 'stopped' ? status : null, 220);
+  if (!launchStatus) return null;
   const pct =
     launchProgress && launchProgress.total > 0
       ? Math.round((launchProgress.current / launchProgress.total) * 100)
       : 0;
   const isError = launchStatus.state === 'error';
+  const isWorking = !isError && launchStatus.state !== 'running';
+  // One-step phases have nothing to count, so the bar just shows that work is going on.
+  const isUncounted = !launchProgress || launchProgress.total <= 1;
   const Icon = isError ? CircleAlert : launchStatus.state === 'running' ? CircleCheck : Loader2;
 
   return (
-    <div className={`status-bar ${isError ? 'is-error' : ''}`}>
+    <div className={`status-bar ${isError ? 'is-error' : ''} ${leaving ? 'leaving' : ''}`}>
       <Icon size={16} className={`status-icon ${Icon === Loader2 ? 'spin' : ''}`} />
       <strong>{STATE_LABEL[launchStatus.state]}</strong>
-      {launchProgress && !isError && launchStatus.state !== 'running' && (
+      {isWorking && (
         <>
-          <span className="text-dim">
-            {launchProgress.phase} {pct ? `(${pct}%)` : ''}
-          </span>
-          <div className="progress-bar">
-            <div style={{ width: `${pct}%` }} />
+          {launchProgress && (
+            <span className="text-dim">
+              {launchProgress.phase} {pct && !isUncounted ? `(${pct}%)` : ''}
+            </span>
+          )}
+          {/* Keyed by phase: a new phase starts from zero instead of sliding back from 100%. */}
+          <div className={`progress-bar ${isUncounted ? 'uncounted' : ''}`} key={launchProgress?.phase}>
+            <div style={isUncounted ? undefined : { width: `${pct}%` }} />
           </div>
         </>
       )}

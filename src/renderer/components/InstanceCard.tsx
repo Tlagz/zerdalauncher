@@ -60,6 +60,7 @@ export function InstanceCard({
   return (
     <div
       className={`instance-card clickable ${isLaunching ? 'launching' : ''} ${dragOver ? 'drag-over' : ''}`}
+      data-flip={instance.id}
       onClick={onOpen}
       role="button"
       tabIndex={0}

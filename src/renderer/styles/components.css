@@ -409,7 +409,7 @@
   pointer-events: none;
 }
 @keyframes toastOut {
-  to { opacity: 0; transform: translateY(12px) scale(0.94); }
+  to { opacity: 0; transform: translateY(12px) scale(0.94); margin-bottom: calc(-10px - var(--h, 0px)); }
 }
 .toast.tone-success { border-left: 3px solid #34d399; }
 .toast.tone-error { border-left: 3px solid #f87171; }
@@ -1215,6 +1215,13 @@
   backdrop-filter: blur(calc(18px * var(--glass-scale, 1)));
   animation: bannerDrop 0.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.update-banner.leaving {
+  animation: bannerLift 0.22s var(--ease-in) forwards;
+  pointer-events: none;
+}
+@keyframes bannerLift {
+  to { opacity: 0; transform: translate(-50%, -16px); }
+}
 @keyframes bannerDrop {
   from { opacity: 0; transform: translate(-50%, -16px); }
   to { opacity: 1; transform: translate(-50%, 0); }
@@ -1919,6 +1926,15 @@
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
   animation: shimmer 1.4s infinite;
 }
+/* Work without a known end: a short bar runs across. */
+.progress-bar.uncounted > div {
+  width: 35%;
+  animation: barRun 1.3s ease-in-out infinite;
+}
+@keyframes barRun {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(290%); }
+}
 @keyframes shimmer {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(100%); }
@@ -1942,6 +1958,13 @@
   color: var(--text-dim);
   box-shadow: var(--shadow);
   animation: fadeInUp 0.3s ease;
+}
+.status-bar.leaving {
+  animation: barOut 0.22s var(--ease-in) forwards;
+  pointer-events: none;
+}
+@keyframes barOut {
+  to { opacity: 0; transform: translateY(14px); }
 }
 .status-bar strong {
   color: var(--text);
@@ -2112,6 +2135,10 @@
 .tag { transition: transform 0.16s ease, background 0.16s; }
 .instance-card:hover .tag { transform: translateY(-1px); }
 
+/* Already entered (ui/FlipList.tsx): reordering must not replay the entrance. */
+:is(.instance-card, .mod-row)[data-settled] { animation: none; }
+.instance-card[data-settled].launching { animation: launchPulse 1.6s ease-in-out infinite; }
+
 /* icon buttons: bouncy pop */
 .card-icons button {
   transition: background 0.16s, border-color 0.16s,
@@ -2149,8 +2176,8 @@
 
 /* progress bar: animated candy stripes + glow */
 .pack-progress-fill {
-  background-image: var(--grad),
-    linear-gradient(
+  /* Stripes first: the first layer is painted on top. */
+  background-image: linear-gradient(
       45deg,
       rgba(255, 255, 255, 0.22) 25%,
       transparent 25%,
@@ -2158,8 +2185,9 @@
       rgba(255, 255, 255, 0.22) 50%,
       rgba(255, 255, 255, 0.22) 75%,
       transparent 75%
-    );
-  background-size: 100% 100%, 28px 28px;
+    ),
+    var(--grad);
+  background-size: 28px 28px, 100% 100%;
   animation: barStripes 0.7s linear infinite;
   box-shadow: 0 0 16px -2px rgba(var(--accent-strong-rgb), 0.7);
 }

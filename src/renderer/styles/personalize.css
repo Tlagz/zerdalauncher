@@ -54,6 +54,11 @@ html[data-motion='reduced']
   animation: none !important;
 }
 
+/* Another window is in front (ui/windowFx.ts): the endless loops wait. */
+html[data-idle] :is(.aurora *, .instance-icon, .brand-text, .empty h2) {
+  animation-play-state: paused !important;
+}
+
 /* ---------- Cursor effects off ---------- */
 html[data-cursorfx='off'] :is(.instance-card, .home-recent-card, .detail-tile, .skin-card, .theme-card)::after {
   display: none;

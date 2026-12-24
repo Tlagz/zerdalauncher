@@ -1,16 +1,19 @@
 import { Sparkles } from 'lucide-react';
 import { usePick } from '../store';
+import { useLinger } from '../hooks/useLinger';
 
 /** Floating banner shown when a launcher update has finished downloading. */
 export function UpdateBanner() {
   const { updateStatus, updateDismissed, dismissUpdate } = usePick('updateStatus', 'updateDismissed', 'dismissUpdate');
-  if (!updateStatus || updateStatus.state !== 'ready' || updateDismissed) return null;
+  const ready = updateStatus?.state === 'ready' && !updateDismissed ? updateStatus : null;
+  const [shown, leaving] = useLinger(ready, 220);
+  if (!shown || shown.state !== 'ready') return null;
 
   return (
-    <div className="update-banner">
+    <div className={`update-banner ${leaving ? 'leaving' : ''}`}>
       <Sparkles size={18} className="update-banner-icon" />
       <span className="update-banner-text">
-        Nowa wersja <strong>{updateStatus.version}</strong> jest gotowa do zainstalowania.
+        Nowa wersja <strong>{shown.version}</strong> jest gotowa do zainstalowania.
       </span>
       <div className="update-banner-actions">
         <button className="primary" onClick={() => window.api.updates.install()}>

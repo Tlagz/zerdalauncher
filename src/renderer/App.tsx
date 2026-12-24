@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { usePick, useStore } from './store';
 import { CustomizePage } from './components/CustomizePage';
 import { applyAppearance, auroraBlobStyles } from './appearance';
@@ -28,6 +28,17 @@ export default function App() {
   const backgroundImage = useStore((s) => s.backgroundImage);
   const crash = useStore((s) => s.crash);
   const invite = useStore((s) => s.invite);
+
+  // Every view opens at its top; going back from an instance returns to the same spot on the list.
+  const view = useStore((s) => (s.page === 'instances' && s.selectedInstanceId ? 'instance' : s.page));
+  const mainRef = useRef<HTMLDivElement>(null);
+  const shownView = useRef<string>(view);
+  const listScroll = useRef(0);
+  useLayoutEffect(() => {
+    const back = shownView.current === 'instance' && view === 'instances';
+    shownView.current = view;
+    if (mainRef.current) mainRef.current.scrollTop = back ? listScroll.current : 0;
+  }, [view]);
 
   // An invite copied from Discord shows up when the user switches to the launcher.
   useEffect(() => {
@@ -110,7 +121,13 @@ export default function App() {
       <UpdateBanner />
       <div className="app">
         <Sidebar />
-        <div className="main">
+        <div
+          className="main"
+          ref={mainRef}
+          onScroll={(e) => {
+            if (shownView.current === 'instances') listScroll.current = e.currentTarget.scrollTop;
+          }}
+        >
           <div key={page} className="page-body">
             {page === 'home' && <HomePage />}
             {page === 'instances' && <InstancesPage />}

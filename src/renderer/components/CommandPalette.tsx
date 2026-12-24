@@ -23,7 +23,7 @@ import {
   type LucideIcon
 } from 'lucide-react';
 import { useStore, type InstancesAction } from '../store';
-import { transition } from '../ui/viewTransition';
+import { closeWithTransition, reducedMotion, transition } from '../ui/viewTransition';
 import { alertDialog } from '../ui/feedback';
 import { InstanceIcon } from './InstanceIcon';
 import { checkClipboardInvite } from '../invites';
@@ -121,7 +121,7 @@ function scrollToHeading(text: string) {
   );
   if (!h) return;
   const section = h.closest<HTMLElement>('.section') ?? h;
-  section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  section.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
   section.classList.remove('flash');
   void section.offsetWidth;
   section.classList.add('flash');
@@ -326,7 +326,7 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
     if (e.key === 'ArrowDown') setActive((a) => Math.min(results.length - 1, a + 1));
     else if (e.key === 'ArrowUp') setActive((a) => Math.max(0, a - 1));
     else if (e.key === 'Enter') choose(results[active]);
-    else if (e.key === 'Escape') onClose();
+    else if (e.key === 'Escape') closeWithTransition(e.currentTarget, onClose);
     else return;
     e.preventDefault();
   };
@@ -335,7 +335,9 @@ function PaletteDialog({ onClose }: { onClose: () => void }) {
   let lastSection = '';
 
   return (
-    <div className="palette-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="palette-backdrop" onMouseDown={(e) =>
+        e.target === e.currentTarget && closeWithTransition(e.currentTarget.querySelector('.palette'), onClose)
+      }>
       <div className="palette" role="dialog" aria-label="Szukaj" onKeyDown={onKeyDown}>
         <div className="palette-input">
           <Search size={18} />

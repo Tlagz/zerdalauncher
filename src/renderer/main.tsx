@@ -2,9 +2,11 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { installPointerFx } from './ui/pointerFx';
+import { installWindowFx } from './ui/windowFx';
 import { initI18n } from './i18n';
 
 installPointerFx();
+installWindowFx();
 
 // Prevent the whole app from navigating to a file when something is dropped
 // outside a designated drop zone (instance cards handle their own drops).

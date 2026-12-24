@@ -4,6 +4,7 @@ import { ArchiveRestore, FolderOpen, Earth, Save, Trash2, Loader2, MapPinned } f
 import { WorldMapModal } from './WorldMapModal';
 import { useBackdropClose } from '../hooks/useBackdropClose';
 import { confirmDialog } from '../ui/feedback';
+import { FlipList } from '../ui/FlipList';
 import { ModalHeader } from '../ui/ModalHeader';
 import { formatDate, formatSize } from '../format';
 import type { Instance, WorldInfo } from '../../shared/types';
@@ -95,13 +96,13 @@ export function WorldsModal({ instance, onClose }: { instance: Instance; onClose
         {msg && <div className="picker-note">{msg}</div>}
         {error && <div className="error">{error}</div>}
 
-        <div className="mod-list">
+        <FlipList className="mod-list">
           {loading && <div className="mod-empty">Wczytuję światy…</div>}
           {!loading && worlds.length === 0 && (
             <div className="mod-empty">Brak światów (jeszcze nic nie zagrane na tej instancji).</div>
           )}
           {worlds.map((w) => (
-            <div className="mod-row" key={w.name}>
+            <div className="mod-row" key={w.name} data-flip={w.name}>
               <div className="mod-icon placeholder">
                 <Earth size={22} />
               </div>
@@ -124,7 +125,7 @@ export function WorldsModal({ instance, onClose }: { instance: Instance; onClose
               </button>
             </div>
           ))}
-        </div>
+        </FlipList>
       </div>
       {mapOf && (
         <WorldMapModal

@@ -203,7 +203,7 @@
 .nav-item.active {
   color: #fff;
 }
-/* One pill for the whole nav; page changes morph it between items (View Transition). */
+/* One pill for the whole nav, sliding under the labels to the active item. */
 .sidebar-nav {
   position: relative;
 }
@@ -216,7 +216,9 @@
   background: linear-gradient(90deg, rgba(var(--accent-strong-rgb), 0.24), rgba(var(--accent-strong-rgb), 0.07));
   box-shadow: inset 0 0 0 1px rgba(var(--accent-strong-rgb), 0.12);
   pointer-events: none;
-  view-transition-name: nav-indicator;
+}
+.nav-indicator.ready {
+  transition: transform 0.45s var(--ease-spring);
 }
 .nav-indicator::before {
   content: '';
@@ -284,7 +286,8 @@
 .main {
   position: relative;
   z-index: 1;
-  overflow: auto;
+  /* Cards gliding to a new place must not flash a horizontal scrollbar. */
+  overflow: hidden auto;
   padding: 30px 36px 92px 36px;
 }
 /* ---------- View Transitions (ui/viewTransition.ts) ---------- */
@@ -295,6 +298,20 @@
    backdrop and the content fade out together instead of the page popping above. */
 html[data-vt='close'] .main {
   view-transition-name: none;
+}
+/* The page snapshot is painted above everything that isn't captured itself, so
+   what floats over the page needs its own snapshot to stay on top. */
+html[data-vt='page'] .status-bar { view-transition-name: status-bar; }
+html[data-vt='page'] .update-banner { view-transition-name: update-banner; }
+html[data-vt='page'] .toast-stack { view-transition-name: toasts; }
+/* Everything inside a captured element ignores clicks until the transition ends.
+   Leaving the root out on page changes keeps the sidebar live, so quick clicks
+   through the menu all land. */
+html[data-vt='page'] {
+  view-transition-name: none;
+}
+::view-transition {
+  pointer-events: none;
 }
 /* A captured element's backdrop blur gets baked into the page snapshot behind
    it and lingers as a blurred patch until the transition ends — drop the blur
@@ -318,10 +335,6 @@ html[data-vt='page']::view-transition-old(page) {
 }
 html[data-vt='page']::view-transition-new(page) {
   animation: vtPageIn 400ms var(--ease-out) 90ms both;
-}
-::view-transition-group(nav-indicator) {
-  animation-duration: 480ms;
-  animation-timing-function: var(--ease-spring);
 }
 html[data-vt='close']::view-transition-old(closing) {
   animation: vtClose 220ms var(--ease-in) both;

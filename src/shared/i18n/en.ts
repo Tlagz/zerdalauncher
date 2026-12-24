@@ -1178,5 +1178,10 @@ export const EN: Record<string, string> = {
   'Uszkodzone i zerwane pobrania są ponawiane; kolejne starty gry sprawdzają pliki dużo szybciej': 'Damaged and dropped downloads are retried; later game starts check files much faster',
   'Kontem Microsoft zagrasz też bez internetu, a Forge i NeoForge instalują się bez Javy w systemie': 'Microsoft accounts can play offline, and Forge and NeoForge install without Java on your system',
   'Dźwięki w Minecrafcie 1.7.2 i starszych oraz ochrona przed luką Log4Shell w wersjach 1.7–1.18': 'Sounds in Minecraft 1.7.2 and older, and protection against the Log4Shell exploit in 1.7–1.18',
-  'Przywracanie kopii nie nadpisuje istniejącego świata; „Zwolnij miejsce” w Ustawieniach usuwa zbędne pliki': 'Restoring a backup never overwrites an existing world; "Free up space" in Settings removes leftover files'
+  'Przywracanie kopii nie nadpisuje istniejącego świata; „Zwolnij miejsce” w Ustawieniach usuwa zbędne pliki': 'Restoring a backup never overwrites an existing world; "Free up space" in Settings removes leftover files',
+  'Instancje, mody i sekcje Startu płynnie przesuwają się przy sortowaniu, przypinaniu i usuwaniu': 'Instances, mods and Home sections glide into place when you sort, pin or remove them',
+  'Szybkie klikanie w menu: launcher nie gubi już kliknięć w trakcie animacji': 'Quick clicks in the menu are no longer lost while an animation plays',
+  'Wszystkie okienka zamykają się płynnie, także klawiszem Esc': 'Every window closes smoothly, also with the Esc key',
+  'Animacje tła zatrzymują się, gdy grasz — launcher nie zabiera mocy karty graficznej': 'Background animations pause while you play, so the launcher doesn\'t take power from your graphics card',
+  'Poprawione paski postępu, powiadomienia i pasek stanu, a każda strona otwiera się od góry': 'Fixed progress bars, notifications and the status bar, and every page opens at the top'
 };

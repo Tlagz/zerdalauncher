@@ -7,9 +7,10 @@ import { ModpackBrowserModal } from './ModpackBrowserModal';
 import { InstanceCard } from './InstanceCard';
 import { InstanceDetail } from './InstanceDetail';
 import { alertDialog } from '../ui/feedback';
+import { FlipList } from '../ui/FlipList';
 import { SearchField } from '../ui/SearchField';
 import { formatPlaytime, plural } from '../format';
-import { transition } from '../ui/viewTransition';
+import { closeTopModal, transition } from '../ui/viewTransition';
 import { compareMc } from '../mcVersion';
 import type { Instance } from '../../shared/types';
 
@@ -254,7 +255,7 @@ export function InstancesPage() {
                     </button>
                   )}
                   {!isCollapsed && (
-                    <div className="instance-grid">
+                    <FlipList className="instance-grid">
                       {items.map((inst) => (
                         <InstanceCard
                           key={inst.id}
@@ -263,7 +264,7 @@ export function InstancesPage() {
                           onOpen={() => openInstance(inst.id)}
                         />
                       ))}
-                    </div>
+                    </FlipList>
                   )}
                 </section>
               );
@@ -278,7 +279,7 @@ export function InstancesPage() {
           onClose={() => setShowPacks(false)}
           onInstalled={async () => {
             await refreshInstances();
-            setShowPacks(false);
+            closeTopModal(() => setShowPacks(false));
           }}
         />
       )}

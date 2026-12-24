@@ -271,8 +271,9 @@ code {
   50% { background-position: 100% 50%; }
 }
 @keyframes floatBob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-5px); }
+  /* `translate`, not `transform`: a running animation would override hover transforms. */
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -5px; }
 }
 @keyframes cardIn {
   from { opacity: 0; transform: translateY(18px) scale(0.96); }
@@ -288,7 +289,7 @@ code {
 }
 @keyframes barStripes {
   from { background-position: 0 0, 0 0; }
-  to { background-position: 0 0, 28px 0; }
+  to { background-position: 28px 0, 0 0; }
 }
 @keyframes launchPulse {
   0%, 100% {
@@ -329,6 +330,7 @@ button.primary:hover:not(:disabled)::after {
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }

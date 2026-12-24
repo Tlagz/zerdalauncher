@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { ImageUp } from 'lucide-react';
 import { usePick, useStore } from '../store';
 import { LoaderIcon } from './InstanceIcon';
+import { useBackdropClose } from '../hooks/useBackdropClose';
 import { ModalHeader } from '../ui/ModalHeader';
+import { closeTopModal, closeWithTransition } from '../ui/viewTransition';
 import { showToast } from '../ui/feedback';
 import type { Instance } from '../../shared/types';
 
@@ -60,7 +62,7 @@ export function EditInstanceModal({ instance, onClose }: { instance: Instance; o
         serverAddress: serverAddress.trim() || undefined
       });
       await refreshInstances();
-      onClose();
+      closeTopModal(onClose);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -70,8 +72,10 @@ export function EditInstanceModal({ instance, onClose }: { instance: Instance; o
 
   const previewIsImg = isImageIcon(icon);
 
+  const backdrop = useBackdropClose(() => !busy && onClose());
+
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" {...backdrop}>
       <div className="modal mod-modal" onClick={(e) => e.stopPropagation()}>
         <ModalHeader
           title="Ustawienia instancji"
@@ -229,7 +233,7 @@ export function EditInstanceModal({ instance, onClose }: { instance: Instance; o
         </div>
 
         <div className="form-actions">
-          <button onClick={onClose} disabled={busy}>
+          <button onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={busy}>
             Anuluj
           </button>
           <button className="primary" onClick={save} disabled={busy}>

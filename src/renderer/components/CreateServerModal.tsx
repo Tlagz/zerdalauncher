@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
 import { usePick } from '../store';
 import { useBackdropClose } from '../hooks/useBackdropClose';
+import { closeTopModal, closeWithTransition } from '../ui/viewTransition';
 import { LoaderIcon } from './InstanceIcon';
 import type { ServerLoader } from '../../shared/types';
 
@@ -40,7 +41,7 @@ export function CreateServerModal({ onClose }: { onClose: () => void }) {
     try {
       await window.api.servers.create({ name, mcVersion, loader, ramMb, port });
       await refreshServers();
-      onClose();
+      closeTopModal(onClose);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -159,7 +160,7 @@ export function CreateServerModal({ onClose }: { onClose: () => void }) {
         </label>
 
         <div className="form-actions">
-          <button onClick={onClose} disabled={busy}>
+          <button data-close onClick={(e) => closeWithTransition(e.currentTarget, onClose)} disabled={busy}>
             Anuluj
           </button>
           <button className="primary" onClick={create} disabled={busy || !mcVersion || !eula}>

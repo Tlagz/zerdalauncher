@@ -19,8 +19,6 @@ const NAV = [
 export function Sidebar() {
   const { page, setPage, accounts, activeAccountId } = usePick('page', 'setPage', 'accounts', 'activeAccountId');
   const active = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
-  // No CSS transition here: page changes run inside a View Transition, which
-  // morphs the pill itself (view-transition-name: nav-indicator).
   const indicator = useIndicator<HTMLElement>(page, 'y');
 
   const go = (id: (typeof NAV)[number]['id']) => {
@@ -53,7 +51,7 @@ export function Sidebar() {
       </button>
 
       <nav className="sidebar-nav" ref={indicator.ref}>
-        <span className="nav-indicator" style={indicator.style} aria-hidden />
+        <span className={`nav-indicator ${indicator.ready ? 'ready' : ''}`} style={indicator.style} aria-hidden />
         {NAV.map(({ id, label, icon: Icon }) => (
           <div
             key={id}

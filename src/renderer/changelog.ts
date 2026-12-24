@@ -1,6 +1,17 @@
 /** What changed in each launcher version, newest first. Add an entry with every release. */
 export const CHANGELOG: Array<{ version: string; date: string; changes: string[] }> = [
   {
+    version: '0.1.34',
+    date: '2026-12-24',
+    changes: [
+      'Instancje, mody i sekcje Startu płynnie przesuwają się przy sortowaniu, przypinaniu i usuwaniu',
+      'Szybkie klikanie w menu: launcher nie gubi już kliknięć w trakcie animacji',
+      'Wszystkie okienka zamykają się płynnie, także klawiszem Esc',
+      'Animacje tła zatrzymują się, gdy grasz — launcher nie zabiera mocy karty graficznej',
+      'Poprawione paski postępu, powiadomienia i pasek stanu, a każda strona otwiera się od góry'
+    ]
+  },
+  {
     version: '0.1.33',
     date: '2026-12-24',
     changes: [
